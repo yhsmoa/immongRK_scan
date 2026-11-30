@@ -139,7 +139,7 @@
             <div class="head">
                 <div class="title-wrap">
                     <h1 class="title">재고관리</h1>
-                    <span class="subtitle">전체 <b id="rowCount">0</b>개</span>
+                    <span class="subtitle" id="qtyTotals" title="지금 보이는 줄(검색 · 필터 반영)의 수량 합 — 🇰🇷 한국 재고 · 🇨🇳 위해 창고 잔여수량(같은 바코드는 한 번만)"><span class="flag">🇰🇷</span> <b id="krTotal">0</b>&nbsp;&nbsp;<span class="flag">🇨🇳</span> <b id="cnTotal">0</b></span>
                 </div>
                 <div class="actions">
                     <button class="btn" id="locSaveBtn" onclick="saveSelectedLoc()">위치저장</button>
@@ -308,12 +308,30 @@
                     <td>${dashCell(r.비고)}</td>
                 </tr>`).join('');
             }
-            document.getElementById('rowCount').textContent=viewRows.length;
+            updateTotals();
             document.getElementById('checkAll').checked=false;
             renderPagination(totalPages);
             updateSaveBtn();
             updateDelBtn();
             loadPageImages();
+        }
+        // 제목 옆 수량 합 — 지금 보이는 줄(검색 · 필터 반영) 기준
+        //   🇰🇷 = 줄마다 한국 수량 합 (빈칸 = 0, 고치는 중인 값 포함)
+        //   🇨🇳 = 바코드마다 한 번만 잔여수량 합 (같은 바코드가 여러 위치 줄에 있어도 위해 창고 재고는 하나다) · 못 읽었으면 ?
+        function updateTotals(){
+            const kr=viewRows.reduce((s,r)=>s+krQty(r),0);
+            document.getElementById('krTotal').textContent=kr.toLocaleString();
+            let cn='?';
+            if(cnStock){
+                const seen=new Set(); let sum=0;
+                for(const r of viewRows){
+                    const bc=String(r.바코드||'').trim();
+                    if(seen.has(bc)) continue;
+                    seen.add(bc); sum+=cnAvail(r);
+                }
+                cn=sum.toLocaleString();
+            }
+            document.getElementById('cnTotal').textContent=cn;
         }
         // 중국에만 있는 줄 — 한국 재고 줄이 없으니 선택 · 위치 · 상품명 · 🇰🇷 수량을 고칠 수 없다 (상품명 클릭 = 재고 이력은 그대로)
         function cnOnlyRowHtml(r){
@@ -584,6 +602,7 @@
             cell.classList.toggle('qty-zero', n===0);
             cell.classList.toggle('qty-dirty', row && !qtyEq(n,row.origQty));
             updateSaveBtn();
+            updateTotals();
         }
         function hasDirty(){ return allRows.some(r=>!qtyEq(r.수량,r.origQty)); }
 
