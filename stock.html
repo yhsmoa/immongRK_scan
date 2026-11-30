@@ -156,7 +156,7 @@
                             <button onclick="uploadStock('add')">재고 추가</button>
                             <button onclick="uploadStock('deduct')">재고 차감</button>
                             <div class="dd-sep"></div>
-                            <button onclick="downloadTemplate()">xlsx 양식</button>
+                            <button onclick="downloadExcel()">엑셀 다운</button>
                         </div>
                     </div>
                     <button class="btn danger" id="delBtn" onclick="deleteSelected()" disabled>삭제</button>
@@ -657,12 +657,28 @@
         let toastTimer;
         function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200);}
 
-        // ── xlsx 양식 다운로드 ──
-        function downloadTemplate(){
-            const a=document.createElement('a');
-            a.href='/api/stocks/template';
-            a.download='재고업로드양식.xlsx';
-            document.body.appendChild(a);a.click();a.remove();
+        // ── 엑셀 다운 — 지금 검색 결과(검색 · 필터 반영, 보이는 순서)를 업로드 양식(위치·상품번호·바코드·상품명·수량·시즌·비고) 그대로 ──
+        //   수량 = 🇰🇷 수량 (저장된 값). 중국에만 있는 줄은 위치 · 수량이 비어서 내려간다 (업로드하면 건너뛴다)
+        let exporting=false;
+        async function downloadExcel(){
+            if(exporting) return;
+            if(hasDirty() && !confirm('저장하지 않은 수량 수정이 있습니다.\n엑셀에는 저장된 수량이 들어갑니다. 계속할까요?')) return;
+            const rows=viewRows.map(r=>({location:r.위치||'', skuId:r.상품번호||'', barcode:r.바코드||'', itemName:r.상품명||'',
+                qty:r.origQty==null?'':r.origQty, season:r.시즌||'', note:r.비고||''}));
+            exporting=true; toast(`엑셀 만드는 중… (${rows.length.toLocaleString()}줄)`);
+            try{
+                const res=await fetch('/api/stocks/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})});
+                if(!res.ok){ const d=await res.json().catch(()=>({})); throw new Error(d.error||'HTTP '+res.status); }
+                const blob=await res.blob();
+                const m=/filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition')||'');
+                const a=document.createElement('a');
+                a.href=URL.createObjectURL(blob);
+                a.download=m?decodeURIComponent(m[1]):'재고.xlsx';
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+                toast(`엑셀 다운 완료 (${rows.length.toLocaleString()}줄)`);
+            }catch(e){ toast('엑셀 다운 실패: '+e.message); }
+            finally{ exporting=false; }
         }
 
         // ── 재고 추가/차감 업로드 ──

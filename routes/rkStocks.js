@@ -59,29 +59,43 @@ router.get('/api/stocks', async (req, res) => {
   }
 });
 
-// 업로드용 엑셀 양식 다운로드
-router.get('/api/stocks/template', async (req, res) => {
+// 엑셀 다운 — 재고관리 화면의 검색 결과(검색 · 필터 반영, 보이는 순서)를 업로드 양식 그대로 내려준다 (2026-11-30)
+//   body: { rows:[{ location, skuId, barcode, itemName, qty, season, note }] }  → xlsx (머리글 = TEMPLATE_HEADERS)
+//   그대로 고쳐서 [재고 추가] · [재고 차감] 에 올릴 수 있다. 수량이 빈 줄(🇰🇷 수량 없는 줄 · 중국에만 있는 줄)은 업로드 때 건너뛴다.
+//   행이 없으면 머리글만 있는 빈 양식.
+const EXPORT_MAX_ROWS = 50000;
+router.post('/api/stocks/export', async (req, res) => {
   try {
+    const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows : null;
+    if (!rows) return res.status(400).json({ error: '내려받을 행이 없습니다.' });
+    if (rows.length > EXPORT_MAX_ROWS) return res.status(400).json({ error: `한 번에 ${EXPORT_MAX_ROWS.toLocaleString()}줄까지 내려받을 수 있습니다.` });
+    const text = (v) => (v == null ? '' : String(v));
+    const qtyOf = (v) => { const n = Number(v); return v === '' || v == null || !Number.isFinite(n) ? '' : Math.trunc(n); };
+
     const wb = await XlsxPopulate.fromBlankAsync();
     const sheet = wb.sheet(0);
-    sheet.name('재고양식');
+    sheet.name('재고');
     TEMPLATE_HEADERS.forEach((h, i) => {
       sheet.cell(1, i + 1).value(h).style({ bold: true, fill: 'F1F3F6' });
     });
-    // 예시 행 (참고용, 삭제하고 사용)
-    ['A-01-01', 'SKU-0001', '8800000000001', '예시 상품명', 10, '2026SS', '메모(선택)']
-      .forEach((v, i) => sheet.cell(2, i + 1).value(v));
-    // 열 너비
+    if (rows.length) {
+      sheet.cell(2, 1).value(rows.map((r) => [
+        text(r.location), text(r.skuId), text(r.barcode), text(r.itemName), qtyOf(r.qty), text(r.season), text(r.note),
+      ]));
+      // 상품번호 · 바코드는 숫자처럼 보여도 글자 — 엑셀이 지수 표기 · 앞자리 0 을 바꾸지 않게
+      sheet.range(2, 2, rows.length + 1, 3).style('numberFormat', '@');
+    }
     [12, 14, 16, 40, 8, 10, 20].forEach((w, i) => sheet.column(i + 1).width(w));
 
     const buffer = await wb.outputAsync();
-    const filename = '재고업로드양식.xlsx';
+    const kstYmd = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '');   // 한국 날짜
+    const filename = `재고_${kstYmd}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.send(buffer);
   } catch (e) {
-    console.error('[rk] stocks/template:', e);
-    res.status(500).json({ error: '양식 생성 중 오류가 발생했습니다.' });
+    console.error('[rk] stocks/export:', e);
+    res.status(500).json({ error: '엑셀 생성 중 오류가 발생했습니다.' });
   }
 });
 
