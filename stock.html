@@ -17,7 +17,7 @@
         .title-wrap{display:flex;align-items:baseline;gap:12px;}
         .title{font-size:20px;font-weight:700;color:var(--ink);margin:0;letter-spacing:-.3px;}
         .subtitle{font-size:13px;color:var(--muted);font-weight:500;}
-        .subtitle b{color:var(--primary);font-weight:600;}
+        .subtitle b{color:var(--ink);font-weight:600;}
 
         .search{position:relative;margin:0 auto 16px;width:66.67%;}
         .search svg{position:absolute;left:16px;top:50%;transform:translateY(-50%);color:var(--muted);}
@@ -74,7 +74,6 @@
         td.qty-edit:focus{outline:none;background:#fff;box-shadow:inset 0 0 0 2px #c7d2fe;}
         td.qty-zero{color:#cbd5e1;}                 /* 수량 0 — 회색 */
         td.qty-dirty{color:#F0492F;font-weight:600;} /* 수정됨(미저장) */
-        td.cn-qty{color:#b91c1c;}                    /* 🇨🇳 위해 창고 잔여수량 (읽기 전용) */
         /* 🇰🇷·🇨🇳 머리글 — Windows 는 국기 이모지를 글자(KR·CN)로 그려서 국기 글자만 웹폰트로 (상품부족 페이지와 같은 방식 · 국기 문자 범위에만, 못 받으면 글자로) */
         @font-face{font-family:'Twemoji Country Flags';unicode-range:U+1F1E6-1F1FF;
             src:url('https://cdn.jsdelivr.net/npm/country-flag-emoji-polyfill@0.1.8/dist/TwemojiCountryFlags.woff2') format('woff2');font-display:swap;}
