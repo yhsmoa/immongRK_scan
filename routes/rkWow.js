@@ -13,6 +13,8 @@
  *
  *   GET  /api/wow/status?orderNumbers=a,b → { orders:{ 발주번호: 'ok'|'diff' } }  (위해 배정·박스가 양쪽 어디에도 없는 발주서는 빠진다)
  *   POST /api/wow/pull                     → { picked, shipped, sized, cancelled, doneOrders, pushed, errors:[{ orderNumber, error }] }
+ *   GET  /api/wow/view                     → { imageProxy, rows:[와우출고 줄] }   쉽먼트 중국(보기 전용) — 1688-invoice 와우출고 목록 그대로
+ *   GET  /api/wow/view/doc?box_id=&kind=   → 1688-invoice 서류 열기로 넘긴다
  */
 const express = require('express');
 const S = require('./rkShared');
@@ -468,6 +470,61 @@ router.get('/api/wow/stock', async (req, res) => {
   } catch (e) {
     console.error('[rk] wow/stock:', e);
     res.status(500).json({ error: '위해 창고 재고를 읽지 못했습니다: ' + e.message });
+  }
+});
+
+// ── 쉽먼트 중국(/shipmentChina) — 1688-invoice 와우출고 화면을 보기만 한다 (관리자 전용 · rkAuth ADMIN_ONLY) ──
+//   목록은 1688-invoice 의 와우출고 목록(GET /api/ft/storage/wow?user_id=)을 그대로 받는다
+//     단계 판정(wowStage.ts) · 출고 판정 · 출고 박스를 며칠 보여 줄지가 1688 한 곳에 있어, 두 화면이 늘 같은 단계를 보인다
+//     화면에 쓰는 칸만 골라 보낸다. 서류는 있는지만 (열기는 /api/wow/view/doc)
+//   상품 사진은 1688-invoice 의 사진 프록시를 거친다 (1688 CDN 이 다른 사이트에서 바로 여는 것을 막는다)
+const INVOICE_URL = (process.env.INVOICE_URL || 'https://1688-invoice.up.railway.app').replace(/\/+$/, '');
+const VIEW_TIMEOUT_MS = 30 * 1000;
+const VIEW_COLS = [
+  'stage', 'item_id', 'product_id', 'product_no', 'item_name', 'option_name', 'china_option1', 'china_option2', 'img_url', 'set_total',
+  'order_number', 'qty', 'picked_qty', 'allocs',
+  'box_id', 'box_no', 'center', 'arrival_date', 'box_size', 'label_printed_at', 'box_code', 'bag_id', 'bag_no', 'ship_seq',
+  'work_started_at', 'work_started_by', 'box_picked_at', 'picked_by', 'ship_seq_at', 'ship_seq_by',
+  'attached_at', 'attached_by', 'packed_at', 'packed_by', 'ready_at', 'ready_by', 'shipment_no', 'shipped_date', 'shipped_at',
+];
+const DOC_KINDS = ['label', 'manifest'];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+router.get('/api/wow/view', async (req, res) => {
+  try {
+    const uid = await W.accountId();
+    const r = await fetch(`${INVOICE_URL}/api/ft/storage/wow?user_id=${encodeURIComponent(uid)}`, { signal: AbortSignal.timeout(VIEW_TIMEOUT_MS) });
+    const body = await r.json().catch(() => null);
+    if (!r.ok || !body || !body.success || !Array.isArray(body.data)) {
+      throw new Error((body && body.error) || `1688-invoice 응답 ${r.status}`);
+    }
+    const rows = body.data.map((l) => {
+      const row = { has_label: !!l.label_path, has_manifest: !!l.manifest_path };
+      for (const k of VIEW_COLS) row[k] = l[k] === undefined ? null : l[k];
+      if (!Array.isArray(row.allocs)) row.allocs = [];
+      return row;
+    });
+    res.set('Cache-Control', 'no-store').json({ imageProxy: `${INVOICE_URL}/api/image-proxy`, rows });
+  } catch (e) {
+    console.error('[rk] wow/view:', e);
+    res.status(502).json({ error: '와우출고 목록을 읽지 못했습니다: ' + e.message });
+  }
+});
+
+// 박스 서류(부착문서 · 동봉문서) 열기 — 우리 계정의 박스인지 본 뒤 1688-invoice 서류 주소로 넘긴다 (그쪽이 10분짜리 열람 주소를 만든다)
+router.get('/api/wow/view/doc', async (req, res) => {
+  try {
+    const boxId = String(req.query.box_id || '');
+    const kind = String(req.query.kind || '');
+    if (!UUID_RE.test(boxId) || !DOC_KINDS.includes(kind)) return res.status(400).json({ error: 'box_id, kind(label|manifest) 가 필요합니다.' });
+    const uid = await W.accountId();
+    const { data, error } = await W.odb.from('ft_wow_boxes').select('id').eq('id', boxId).eq('user_id', uid).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: '박스를 찾을 수 없습니다.' });
+    res.redirect(`${INVOICE_URL}/api/ft/storage/wow/docs?box_id=${encodeURIComponent(boxId)}&kind=${kind}`);
+  } catch (e) {
+    console.error('[rk] wow/view/doc:', e);
+    res.status(500).json({ error: '서류를 열지 못했습니다: ' + e.message });
   }
 });
 

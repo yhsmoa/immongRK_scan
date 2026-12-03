@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>쉽먼트 중국</title>
+    <!--
+    ============================================================
+    쉽먼트 > 쉽먼트 중국 — 위해 창고 와우출고 진행 상황 (보기 전용 · 관리자 전용)
+
+      1688-invoice /storage/wow (와우출고) 화면과 같은 모습으로 보여 준다. 바꾸는 버튼은 없다
+        자료: GET /api/wow/view (routes/rkWow.js) = 1688-invoice 와우출고 목록 그대로 — 단계는 1688 이 정한 값을 쓴다
+        모습: 1688-invoice app/storage/wow/Wow.css · components/WowStageTabs.tsx · WowTable.tsx 를 옮긴 것
+              (그쪽 화면이 바뀌면 여기도 맞춘다. 체크박스 · 되돌리기 · 표 위 작업 버튼은 뺐다)
+      단계 바 [신규] › [작업중] › [작업완료] › [서류준비] › [순서지정] › [합포장] › [출고준비] › [출고]
+      보드 하나 = 박스 하나. 같은 마대의 박스는 한 보드로 묶는다 (맨 앞 칸에 마킹번호 · Ⓜ 마대)
+      박스 머리줄을 누르면 상품 표가 펼쳐진다. 서류(부착문서 · 동봉문서)는 도착했으면 눌러서 연다
+    ============================================================
+    -->
+    <style>
+        *{box-sizing:border-box;}
+        body{margin:0;font-family:"Pretendard",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Malgun Gothic",sans-serif;color:#111827;font-size:13px;-webkit-font-smoothing:antialiased;}
+        .page{max-width:1720px;width:96%;margin:22px auto 40px;}
+        .head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;}
+        .title-wrap{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;}
+        .title{font-size:20px;font-weight:700;color:#0f172a;margin:0;letter-spacing:-.3px;}
+        .subtitle{font-size:13px;color:#94a3b8;font-weight:500;}
+        .updated{font-size:12.5px;color:#6b7280;}
+
+        /* ============================================================
+           아래는 1688-invoice app/storage/wow/Wow.css 와 같다 (보기에 쓰는 것만)
+           ============================================================ */
+        .wow-page{display:flex;flex-direction:column;gap:14px;font-size:13px;color:#111827;
+            --wow-accent:#1d4ed8;--wow-accent-tint:#eff4ff;--wow-done:#15803d;}
+        .wow-muted{color:#6b7280;font-weight:500;}
+
+        /* 단계 바 — 한 판 8칸 */
+        .wow-stagebar{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));background:#fff;border:1px solid #e3e6eb;border-radius:14px;overflow:hidden;}
+        .wow-stage{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:14px 16px 12px;border:0;background:#fff;font:inherit;text-align:left;cursor:pointer;transition:background .15s;}
+        .wow-stage + .wow-stage{border-left:1px solid #eef0f3;}
+        .wow-stage:hover{background:#fafbfc;}
+        .wow-stage.is-active{background:var(--wow-accent-tint);box-shadow:inset 0 -3px 0 var(--wow-accent);}
+        .wow-stage:focus-visible{outline:2px solid #93c5fd;outline-offset:-2px;}
+        .wow-stage-top{display:flex;align-items:center;gap:8px;}
+        .wow-stage-num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#eef0f3;color:#6b7280;font-size:11px;font-weight:800;}
+        .wow-stage.is-active .wow-stage-num{background:var(--wow-accent);color:#fff;}
+        .wow-stage-label{font-size:13px;font-weight:700;color:#374151;}
+        .wow-stage-arrow{margin-left:auto;color:#c4c9d1;}
+        .wow-stage-count{display:flex;align-items:baseline;gap:4px;font-size:28px;font-weight:700;line-height:1;letter-spacing:-.02em;color:#111827;font-variant-numeric:tabular-nums;}
+        .wow-stage.is-active .wow-stage-count{color:var(--wow-accent);}
+        .wow-stage-count.is-zero,.wow-stage.is-active .wow-stage-count.is-zero{color:#c4c9d1;}
+        .wow-stage-unit{font-size:12px;font-weight:500;color:#6b7280;}
+        .wow-stage-sub{font-size:11.5px;color:#6b7280;}
+
+        /* 빈 목록 · 불러오기 실패 */
+        .wow-empty{padding:56px 16px;background:#fff;border:1px dashed #d7dbe1;border-radius:14px;text-align:center;color:#6b7280;font-size:14px;}
+        .wow-empty.is-error{border-color:#fecaca;background:#fef2f2;color:#b91c1c;}
+
+        /* 박스 목록 바로 위 — [모두 펼치기] */
+        .wow-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;}
+
+        /* 박스 카드 */
+        .wow-boxes{display:flex;flex-direction:column;gap:12px;}
+        .wow-box{background:#fff;border:1px solid #e3e6eb;border-radius:14px;overflow:hidden;}
+        /* 보드(카드) = 맨 앞 마킹번호 칸 + 박스 목록. 같은 마대의 박스는 한 보드에 위아래로 이어진다 */
+        .wow-board{display:flex;background:#fff;border:1px solid #e3e6eb;border-radius:14px;overflow:hidden;}
+        .wow-board-boxes{flex:1;min-width:0;}
+        .wow-board .wow-box{border:0;border-radius:0;}
+        .wow-board .wow-box + .wow-box{border-top:1px solid #e3e6eb;}
+        .wow-board-mark{display:flex;flex:none;flex-direction:column;gap:4px;width:150px;padding:18px 14px 12px 16px;background:#fbfbfc;border-right:1px solid #eef0f3;}
+        .wow-board-mark.is-bag{background:#f3f4f6;border-right-color:#e3e6eb;}
+        .wow-mark-code{display:inline-flex;align-items:center;gap:6px;color:#111827;font-size:15px;font-weight:800;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;}
+        .wow-mark-badge{display:inline-block;padding:3px 9px;border-radius:6px;background:#111827;color:#fff;}
+        .wow-mark-sym{color:#374151;font-family:'Segoe UI Symbol','Cambria Math','Noto Sans Symbols 2','Noto Sans Math',sans-serif;font-size:20px;font-weight:400;line-height:1;}
+        .wow-mark-sub{color:#6b7280;font-size:12px;font-weight:600;white-space:nowrap;}
+
+        /* 머리줄: 박스 정보 · 담당 · 서류 — 누르면 상품 표가 펼쳐진다 */
+        .wow-box-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px 16px;background:#fbfbfc;border-bottom:1px solid #eef0f3;}
+        .wow-boxes .wow-box-head{cursor:pointer;}
+        .wow-boxes .wow-box:not(.is-open) .wow-box-head{border-bottom:0;}
+        .wow-toggle{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;margin:0 -6px;border:0;border-radius:8px;background:transparent;color:#6b7280;cursor:pointer;transition:transform .15s,background .15s;}
+        .wow-toggle:hover{background:#eef0f3;}
+        .wow-toggle[aria-expanded='true']{transform:rotate(90deg);}
+        .wow-arrival{padding:1px 8px;border:1px solid #e3e6eb;border-radius:6px;background:#fff;color:#374151;font-size:12px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}
+        .wow-box-code{font-size:16px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums;}
+        .wow-box-meta{display:inline-flex;align-items:center;gap:6px;color:#4b5563;font-size:12.5px;}
+        .wow-totals{display:inline-flex;align-items:baseline;gap:12px;color:#4b5563;font-size:12.5px;white-space:nowrap;}
+        .wow-totals strong{margin-left:5px;font-size:15px;color:#111827;font-variant-numeric:tabular-nums;}
+        .wow-totals .is-full strong{color:var(--wow-done);}
+        .wow-totals .is-short strong{color:#b91c1c;}
+        .wow-sep{width:1px;height:18px;background:#e5e7eb;}
+        .wow-worker,.wow-shipped{display:inline-flex;align-items:center;gap:7px;color:#374151;font-size:12.5px;white-space:nowrap;}
+        .wow-worker-avatar{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#e8eaee;color:#374151;font-size:11px;font-weight:700;}
+        .wow-shipped{height:26px;padding:0 10px;border-radius:999px;background:#f1f3f6;font-weight:700;}
+        .wow-box-actions{display:flex;align-items:center;gap:8px;margin-left:auto;}
+        .wow-box-actions:empty{display:none;}
+
+        .wow-btn{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid #dde1e7;border-radius:10px;background:#fff;font:inherit;font-size:13px;font-weight:600;color:#374151;cursor:pointer;white-space:nowrap;}
+        .wow-btn:hover:not(:disabled){background:#f9fafb;}
+        .wow-btn:disabled{opacity:.5;cursor:not-allowed;}
+        /* 서류 버튼 — 도착하면 활성(누르면 열림), 아직이면 비활성(점선) */
+        .wow-btn.is-doc{border-color:#c7d2fe;background:#eef2ff;color:#3730a3;font-weight:700;text-decoration:none;}
+        .wow-btn.is-doc:hover{background:#e0e7ff;}
+        .wow-btn.is-doc:disabled{border-style:dashed;border-color:#d1d5db;background:#fff;color:#9ca3af;font-weight:600;opacity:1;}
+
+        /* 상품 표 (박스 카드 안) */
+        .wow-lines{width:100%;border-collapse:collapse;}
+        .wow-lines th{height:34px;padding:0 16px;border-bottom:1px solid #f1f3f5;font-size:11px;font-weight:700;color:#6b7280;text-align:left;white-space:nowrap;}
+        .wow-th-hint{font-weight:500;color:#9ca3af;}
+        .wow-lines td{padding:12px 16px;border-bottom:1px solid #f4f5f7;vertical-align:middle;}
+        .wow-lines tbody tr:last-child td{border-bottom:none;}
+        .wow-lines th:first-child{width:48%;}
+        .wow-lines.is-picked th:first-child{width:auto;}
+        .wow-lines .col-qty{width:72px;text-align:right;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;color:#111827;}
+        .wow-lines th.col-qty{font-size:11px;color:#6b7280;}
+        .wow-lines td.col-qty.is-full{color:var(--wow-done);}
+        .wow-lines td.col-qty.is-short{color:#b91c1c;}
+        .wow-lines .col-picked-box{width:160px;}
+        .wow-lines .col-order{width:180px;white-space:nowrap;font-weight:600;}
+
+        /* 꺼낼 위치: [선반 → 잡아 둔 수량] */
+        .wow-locs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+        .wow-loc{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid #dde1e7;border-radius:8px;background:#fff;font-size:12.5px;white-space:nowrap;}
+        .wow-loc.is-spare{opacity:.45;}
+        .wow-loc-code{font-family:Consolas,'SFMono-Regular',ui-monospace,monospace;font-weight:800;color:#111827;}
+        .wow-loc-arrow{display:inline-flex;color:#9ca3af;}
+        .wow-loc strong{font-size:15px;color:var(--wow-accent);font-variant-numeric:tabular-nums;}
+        .wow-loc.is-found{border-color:#bbf7d0;background:#f0fdf4;}
+        .wow-loc-empty{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:12px;font-weight:700;white-space:nowrap;}
+        .wow-picked-box{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:999px;background:#111827;color:#fff;font-size:12px;font-weight:800;}
+
+        /* 순서 번호 · 라벨 출력됨 */
+        .wow-seq-num{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 7px;border-radius:8px;background:#1d4ed8;color:#fff;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;}
+        .wow-mark{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border:1px solid #e3e6eb;border-radius:999px;background:#f8fafc;color:#475569;font-size:12px;font-weight:700;white-space:nowrap;}
+
+        /* 상품 칸 — 1688-invoice app/storage/Storage.css .storage-product · globals.css .size-badge--stock */
+        .storage-product{display:flex;align-items:center;gap:10px;min-width:0;}
+        .storage-product-img{width:48px;height:48px;flex-shrink:0;object-fit:cover;border-radius:4px;background:#f3f4f6;}
+        .storage-product-text{min-width:0;}
+        .storage-product-badges{display:flex;align-items:center;gap:4px;margin-bottom:2px;}
+        .storage-product-no{margin-left:4px;font-size:12px;color:#6b7280;}
+        .storage-set-badge{padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;color:#7c3aed;background:#ede9fe;}
+        .storage-product-name{font-weight:600;color:#111827;}
+        .storage-product-option{font-size:12px;color:#4b5563;}
+        .storage-product-option.is-cn{color:#9a3412;}
+        .size-badge{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:600;color:#fff;vertical-align:middle;}
+        .size-badge--stock{position:relative;overflow:hidden;color:#1f2937;background:#eab308;}
+        .size-badge--stock::after{content:'';position:absolute;top:0;left:-75%;width:50%;height:100%;
+            background:linear-gradient(100deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.75) 50%,rgba(255,255,255,0) 100%);
+            animation:size-badge-shimmer 2.6s ease-in-out infinite;}
+        @keyframes size-badge-shimmer{0%{left:-75%;}45%{left:125%;}100%{left:125%;}}
+        @media (prefers-reduced-motion:reduce){.size-badge--stock::after{animation:none;display:none;}}
+
+        /* 좁은 화면 — 상품 표는 카드 안에서 가로 스크롤 */
+        @media (max-width:900px){
+            .wow-stagebar{grid-template-columns:repeat(4,minmax(0,1fr));}
+            .wow-stage:nth-child(5){border-left:0;}
+            .wow-stage:nth-child(n + 5){border-top:1px solid #eef0f3;}
+            .wow-box{overflow-x:auto;}
+            .wow-board{flex-direction:column;}
+            .wow-board-mark{flex-direction:row;align-items:center;gap:10px;width:auto;padding:10px 16px;border-right:0;border-bottom:1px solid #eef0f3;}
+            .wow-board-mark:empty{display:none;}
+            .wow-lines{min-width:720px;}
+        }
+    </style>
+</head>
+<body>
+    <div id="header-container"></div>
+
+    <div class="page">
+        <div class="head">
+            <div class="title-wrap">
+                <h1 class="title">쉽먼트 중국</h1>
+                <span class="subtitle">위해 창고 와우출고 진행 상황 · 보기 전용</span>
+            </div>
+            <div class="title-wrap">
+                <span class="updated" id="updated"></span>
+                <button type="button" class="wow-btn" id="reloadBtn">새로고침</button>
+            </div>
+        </div>
+
+        <section class="wow-page">
+            <nav class="wow-stagebar" id="stagebar" aria-label="와우출고 단계"></nav>
+            <div id="list"><div class="wow-empty">불러오는 중...</div></div>
+        </section>
+    </div>
+
+    <script>
+        fetch('/header').then((r) => r.text()).then((h) => { document.getElementById('header-container').innerHTML = h; }).catch(() => {});
+
+        // ── 단계 — 1688-invoice app/storage/utils/wowStage.ts WOW_STAGES · locales/ko.json storage.wow 와 같다 ──
+        const STAGES = ['new', 'working', 'done', 'docs', 'seq', 'pack', 'ready', 'shipped'];
+        const STAGE_NAME = { new: '신규', working: '작업중', done: '작업완료', docs: '서류준비', seq: '순서지정', pack: '합포장', ready: '출고준비', shipped: '출고' };
+        // 출고 탭에 남겨 두는 기간 = 1688-invoice WOW_SHIPPED_VISIBLE_DAYS (목록에서 빼는 것은 1688 이 한다 — 여기는 글자만)
+        const SHIPPED_VISIBLE_DAYS = 7;
+        const STAGE_SUB = {
+            new: '발주서 도착 · 라벨출력', working: '모바일로 찾는 중', done: '담음 · 서류 대기', docs: '서류 도착 · 순서지정 대기',
+            seq: '서류 · 운송장 붙이는 중', pack: '부착완료 · 마대에 묶기', ready: '마킹라벨 · 쉽먼트에서 출고', shipped: `최근 ${SHIPPED_VISIBLE_DAYS}일`,
+        };
+        /** 담은 뒤의 단계 (담은 수량 · 마킹번호를 보여 준다) */
+        const PICKED_STAGES = ['done', 'docs', 'seq', 'pack', 'ready', 'shipped'];
+        /** 마대 기호 — 그림 문자가 아닌 글자 기호 (뒤의 ︎ = 글자로 보이라는 표시) */
+        const BAG_SYMBOL = 'Ⓜ︎';
+        const AUTO_RELOAD_MS = 60 * 1000;   // 다른 탭에 있다 돌아왔을 때 이만큼 지났으면 다시 읽는다
+
+        // ── 아이콘 (선 아이콘, 글자색을 따른다) ──
+        const ICON = {
+            pin: 'M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+            box: 'M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8',
+            doc: 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6',
+            clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
+            truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM17 19.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2z',
+            check: 'm5 12 5 5L20 7',
+            tag: 'M3 12V4h8l10 10-8 8zM7.5 8.5h.01',
+            arrow: 'M5 12h14M13 6l6 6-6 6',
+            alert: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 8v5M12 16h.01',
+            chevron: 'm9 6 6 6-6 6',
+        };
+        const icon = (d, size = 13, width = 2) =>
+            `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+
+        const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const pad = (n) => String(n).padStart(2, '0');
+        /** ISO 시각 → 'MM-DD HH:mm' (이 PC 시각) */
+        const fmtDateTime = (iso) => { const d = new Date(iso || ''); return iso && !isNaN(d) ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : ''; };
+        /** 'YYYY-MM-DD' → 'MM-DD' */
+        const fmtMonthDay = (ymd) => (ymd && /^\d{4}-\d{2}-\d{2}/.test(ymd) ? ymd.slice(5, 10) : '');
+        /** 입고예정일 'YYYY-MM-DD' → '11/23' */
+        const shortDate = (ymd) => { const [, m, d] = String(ymd).split('-'); return `${Number(m)}/${Number(d)}`; };
+        const joinOptions = (...parts) => parts.map((p) => (p == null ? '' : String(p).trim())).filter(Boolean).join(' / ');
+
+        // ============================================================
+        // 상태
+        // ============================================================
+        const state = {
+            rows: [],
+            imageProxy: '',
+            stage: 'new',
+            expanded: new Set(),   // 펼친 박스 id
+            loadedAt: 0,
+            loading: false,
+            error: '',
+        };
+        let view = { byStage: {}, unboxed: [], boxById: new Map() };
+
+        // ── 박스별 묶음 (1688 이 발주번호 · 박스번호 순으로 준다) + 박스 미정 줄 → 단계별 박스 ──
+        //   순서지정 · 합포장 · 출고준비 탭은 실을 순서대로 (순서가 없는 옛 박스는 뒤에, 마킹번호 순)
+        const BIG = Number.MAX_SAFE_INTEGER;
+        const bySeq = (a, b) => ((a.lines[0].ship_seq ?? BIG) - (b.lines[0].ship_seq ?? BIG))
+            || String(a.lines[0].box_code ?? '').localeCompare(String(b.lines[0].box_code ?? ''));
+        const SEQ_ORDER_STAGES = ['seq', 'pack', 'ready'];
+        function buildView(rows) {
+            const boxById = new Map();
+            const unboxed = [];
+            for (const l of rows) {
+                if (!l.box_id) { unboxed.push(l); continue; }
+                const b = boxById.get(l.box_id) || boxById.set(l.box_id, { id: l.box_id, stage: l.stage, lines: [] }).get(l.box_id);
+                b.lines.push(l);
+            }
+            const byStage = Object.fromEntries(STAGES.map((s) => [s, []]));
+            for (const b of boxById.values()) if (byStage[b.stage]) byStage[b.stage].push(b);
+            for (const s of SEQ_ORDER_STAGES) byStage[s].sort(bySeq);
+            return { byStage, unboxed, boxById };
+        }
+
+        // ============================================================
+        // 단계 바
+        // ============================================================
+        function renderStagebar() {
+            document.getElementById('stagebar').innerHTML = STAGES.map((s, i) => {
+                const n = (view.byStage[s] || []).length;
+                return `<button type="button" class="wow-stage is-${s} ${state.stage === s ? 'is-active' : ''}" data-stage="${s}" aria-pressed="${state.stage === s}">
+                    <span class="wow-stage-top">
+                        <span class="wow-stage-num">${i + 1}</span>
+                        <span class="wow-stage-label">${STAGE_NAME[s]}</span>
+                        ${i < STAGES.length - 1 ? `<span class="wow-stage-arrow">${icon('m9 6 6 6-6 6', 14, 2.4)}</span>` : ''}
+                    </span>
+                    <span class="wow-stage-count ${n === 0 ? 'is-zero' : ''}">${n}<span class="wow-stage-unit">박스</span></span>
+                    <span class="wow-stage-sub">${STAGE_SUB[s]}</span>
+                </button>`;
+            }).join('');
+        }
+
+        // ============================================================
+        // 박스 목록 — 1688-invoice WowTable.tsx 와 같은 모습 (체크박스 · 되돌리기 버튼 없음)
+        // ============================================================
+        const isPicked = () => PICKED_STAGES.includes(state.stage);
+
+        // 상품 칸 — 사진 · S 배지 · (SET n) · 상품번호 / 상품명 / 옵션 / 중국어 옵션
+        function productCell(l) {
+            const img = l.img_url && state.imageProxy
+                ? `<img class="storage-product-img" src="${esc(`${state.imageProxy}?url=${encodeURIComponent(l.img_url)}&w=160`)}" alt="" loading="lazy">`
+                : '<div class="storage-product-img is-empty"></div>';
+            return `<div class="storage-product">${img}
+                <div class="storage-product-text">
+                    <div class="storage-product-badges">
+                        <span class="size-badge size-badge--stock" title="보관">S</span>
+                        ${(l.set_total || 0) > 1 ? `<span class="storage-set-badge">SET ${esc(l.set_total)}</span>` : ''}
+                        <span class="storage-product-no">${esc(l.product_no)}</span>
+                    </div>
+                    <div class="storage-product-name">${esc(l.item_name)}</div>
+                    <div class="storage-product-option">${esc(joinOptions(l.option_name))}</div>
+                    <div class="storage-product-option is-cn">${esc(joinOptions(l.china_option1, l.china_option2))}</div>
+                </div>
+            </div>`;
+        }
+
+        // 꺼낼 위치: [선반 → 잡아 둔 수량] (표시한 선반은 ✓ 꺼낸 수량, 0 이면 흐리게 · 잡을 재고가 없는 몫은 부족)
+        function renderLocations(l) {
+            if (!l.allocs.length) return `<span class="wow-loc-empty">${icon(ICON.alert)}재고 없음</span>`;
+            return `<div class="wow-locs">${l.allocs.map((a) => (a.location_code === null
+                ? `<span class="wow-loc-empty">${icon(ICON.alert)}${esc(a.plan_qty)}개 부족</span>`
+                : `<span class="wow-loc ${a.found_qty === 0 ? 'is-spare' : ''} ${a.found_qty !== null ? 'is-found' : ''}">
+                        <span class="wow-loc-code">${esc(a.location_code)}</span>
+                        <span class="wow-loc-arrow">${icon(a.found_qty !== null ? ICON.check : ICON.arrow, 12, 2.4)}</span>
+                        <strong>${esc(a.plan_qty)}</strong>
+                   </span>`)).join('')}</div>`;
+        }
+
+        // 서류: 도착함 = 여는 링크(활성), 아직 = 비활성 버튼
+        function renderDoc(box, kind) {
+            const name = kind === 'label' ? '부착문서' : '동봉문서';
+            const has = kind === 'label' ? box.lines[0].has_label : box.lines[0].has_manifest;
+            return has
+                ? `<a class="wow-btn is-doc" href="/api/wow/view/doc?box_id=${encodeURIComponent(box.id)}&kind=${kind}" target="_blank" rel="noreferrer">${icon(ICON.doc, 14, 2.2)}${name}</a>`
+                : `<button type="button" class="wow-btn is-doc" disabled title="${name} 대기">${icon(ICON.clock, 14)}${name}</button>`;
+        }
+
+        // 담당(작업 시작 → 작업완료 → 순서지정 → 부착완료/합포장 → 출고준비한 사람) · 출고
+        function renderWorker(head) {
+            const stage = state.stage;
+            if (stage === 'new') return '';
+            if (stage === 'shipped') {
+                // 출고일 = 쉽먼트 번호의 날짜(shipped_date). 1688 이 아직 주지 않으면 출고를 누른 시각의 날짜
+                const day = fmtMonthDay(head.shipped_date) || fmtDateTime(head.shipped_at).slice(0, 5);
+                return `<span class="wow-shipped">${icon(ICON.truck)}${esc(head.shipment_no)}<span class="wow-muted">${esc(day)} 출고</span></span>`;
+            }
+            const [who, at, what] = stage === 'ready' ? [head.ready_by, head.ready_at, '출고준비']
+                : stage === 'pack' ? (head.packed_at ? [head.packed_by, head.packed_at, '합포장'] : [head.attached_by, head.attached_at, '부착완료'])
+                : stage === 'seq' ? [head.ship_seq_by, head.ship_seq_at, '순서지정']
+                : isPicked() ? [head.picked_by, head.box_picked_at, '작업완료']
+                : [head.work_started_by, head.work_started_at, '시작'];
+            const name = who || '';
+            return `<span class="wow-worker"><span class="wow-worker-avatar" aria-hidden="true">${esc(name.charAt(0))}</span>${esc(name)}<span class="wow-muted">${esc(fmtDateTime(at))} ${what}</span></span>`;
+        }
+
+        function renderLinesTable(box) {
+            const picked = isPicked();
+            const head = box.lines[0];
+            return `<table class="wow-lines ${picked ? 'is-picked' : ''}">
+                <thead><tr>
+                    <th>상품</th>
+                    <th class="col-qty">요청</th>
+                    ${!picked ? '<th>꺼낼 위치<span class="wow-th-hint"> · 잡아 둔 수량</span></th>' : ''}
+                    ${picked ? '<th class="col-qty">담음</th><th class="col-picked-box">마킹번호</th>' : ''}
+                </tr></thead>
+                <tbody>${box.lines.map((l) => {
+                    const short = l.picked_qty !== null && l.picked_qty < l.qty;
+                    return `<tr>
+                        <td>${productCell(l)}</td>
+                        <td class="col-qty">${esc(l.qty)}</td>
+                        ${!picked ? `<td>${renderLocations(l)}</td>` : ''}
+                        ${picked ? `<td class="col-qty ${short ? 'is-short' : 'is-full'}">${esc(l.picked_qty ?? '')}</td>` : ''}
+                        ${picked ? `<td class="col-picked-box">${head.box_code ? `<span class="wow-picked-box">${esc(head.box_code)}</span>` : ''}</td>` : ''}
+                    </tr>`;
+                }).join('')}</tbody>
+            </table>`;
+        }
+
+        function renderBox(box) {
+            const stage = state.stage;
+            const head = box.lines[0];
+            const totalQty = box.lines.reduce((s, l) => s + (l.qty || 0), 0);
+            const pickedQty = box.lines.reduce((s, l) => s + (l.picked_qty || 0), 0);
+            const kinds = new Set(box.lines.map((l) => l.product_id)).size;
+            const open = state.expanded.has(box.id);
+            return `<section class="wow-box ${open ? 'is-open' : ''}" data-box="${esc(box.id)}">
+                <header class="wow-box-head">
+                    <button type="button" class="wow-toggle" aria-expanded="${open}" aria-label="${open ? '접기' : '펼치기'}">${icon(ICON.chevron, 16, 2.4)}</button>
+                    ${head.ship_seq !== null && stage !== 'shipped' ? `<span class="wow-seq-num" title="실을 순서">${esc(head.ship_seq)}</span>` : ''}
+                    ${head.arrival_date ? `<span class="wow-arrival" title="${esc(head.arrival_date)}">입고예정 ${esc(shortDate(head.arrival_date))}</span>` : ''}
+                    <strong class="wow-box-code">${esc(head.order_number)}-${esc(head.box_no)}</strong>
+                    ${head.center ? `<span class="wow-box-meta">${icon(ICON.pin)}${esc(head.center)}</span>` : ''}
+                    ${head.box_size ? `<span class="wow-box-meta">${icon(ICON.box)}${esc(head.box_size)}</span>` : ''}
+                    <span class="wow-muted">상품 ${kinds}종</span>
+                    <span class="wow-totals">
+                        <span>요청<strong>${totalQty}</strong></span>
+                        ${isPicked() ? `<span class="${pickedQty < totalQty ? 'is-short' : 'is-full'}">담음<strong>${pickedQty}</strong></span>` : ''}
+                    </span>
+                    ${stage === 'new' && head.label_printed_at ? `<span class="wow-mark" title="${esc(fmtDateTime(head.label_printed_at))}">${icon(ICON.tag)}라벨 출력됨</span>` : ''}
+                    ${stage !== 'new' ? '<span class="wow-sep" aria-hidden="true"></span>' : ''}
+                    ${renderWorker(head)}
+                    <span class="wow-box-actions">${renderDoc(box, 'label')}${renderDoc(box, 'manifest')}</span>
+                </header>
+                ${open ? renderLinesTable(box) : ''}
+            </section>`;
+        }
+
+        // 보드 = 카드 하나. 같은 마대의 박스는 한 보드로 묶고(마대 하나 = 마킹번호 하나), 그 밖의 박스는 박스마다 한 보드
+        //   박스 순서를 지키며 묶는다 — 마대 보드는 그 마대의 첫 박스 자리에 놓인다
+        function groupBoards(boxes) {
+            const out = [];
+            const byBag = new Map();
+            for (const box of boxes) {
+                const { bag_id, bag_no } = box.lines[0];
+                if (!bag_id || bag_no === null) { out.push({ key: box.id, bagNo: null, boxes: [box] }); continue; }
+                const board = byBag.get(bag_id);
+                if (board) { board.boxes.push(box); continue; }
+                const created = { key: `bag:${bag_id}`, bagNo: bag_no, boxes: [box] };
+                byBag.set(bag_id, created);
+                out.push(created);
+            }
+            return out;
+        }
+
+        // 맨 앞 칸: 마킹번호 배지 (마대는 Ⓜ 를 앞에 붙이고, 박스 여럿을 묶어 한 번만)
+        //   마대 마킹번호는 출고준비 때 붙는다 — 그 전(합포장)에는 마대 번호를 대신 보인다
+        function renderMarkCell(g) {
+            const head = g.boxes[0].lines[0];
+            if (g.bagNo === null) {
+                return `<div class="wow-board-mark">${head.box_code
+                    ? `<span class="wow-mark-code" title="박스 — 마킹번호"><span class="wow-mark-badge">${esc(head.box_code)}</span></span>` : ''}</div>`;
+            }
+            const code = g.boxes.map((b) => b.lines[0].box_code).find(Boolean);
+            return `<div class="wow-board-mark is-bag">
+                <span class="wow-mark-code" title="마대 — 마킹번호 (박스 여러 개가 같이 쓴다)">
+                    <span class="wow-mark-sym" aria-hidden="true">${BAG_SYMBOL}</span>
+                    ${code ? `<span class="wow-mark-badge">${esc(code)}</span>` : `마대 ${esc(g.bagNo)}`}
+                </span>
+                <span class="wow-mark-sub">${code ? `마대 ${esc(g.bagNo)} · ` : ''}박스 ${g.boxes.length}개</span>
+            </div>`;
+        }
+
+        // 박스 미정 ([신규] 탭 아래) — 배정만 되고 박스가 정해지지 않은 줄
+        function renderUnboxed() {
+            return `<section class="wow-box is-unboxed">
+                <header class="wow-box-head">
+                    <strong class="wow-box-code">박스 미정</strong>
+                    <span class="wow-muted">박스가 정해지면 작업할 수 있습니다.</span>
+                </header>
+                <table class="wow-lines">
+                    <thead><tr><th class="col-order">발주번호</th><th>상품</th><th class="col-qty">요청</th></tr></thead>
+                    <tbody>${view.unboxed.map((l) => `<tr>
+                        <td class="col-order">${esc(l.order_number)}</td>
+                        <td>${productCell(l)}</td>
+                        <td class="col-qty">${esc(l.qty)}</td>
+                    </tr>`).join('')}</tbody>
+                </table>
+            </section>`;
+        }
+
+        function renderList() {
+            const el = document.getElementById('list');
+            if (state.error && !state.rows.length) {
+                el.innerHTML = `<div class="wow-empty is-error">${esc(state.error)}<br>[새로고침]을 눌러 주세요.</div>`;
+                return;
+            }
+            const boxes = view.byStage[state.stage] || [];
+            const showUnboxed = state.stage === 'new' && view.unboxed.length > 0;
+            let html = '';
+            if (boxes.length) {
+                const allOpen = boxes.every((b) => state.expanded.has(b.id));
+                html += `<div class="wow-toolbar"><button type="button" class="wow-btn" id="expandAllBtn">${allOpen ? '모두 접기' : '모두 펼치기'}</button></div>`;
+                // 마킹번호 칸은 이 탭에 마킹번호나 마대가 하나라도 있을 때만 (없으면 빈 칸만 차지한다)
+                const boards = groupBoards(boxes);
+                const showMark = boards.some((g) => g.bagNo !== null || g.boxes[0].lines[0].box_code);
+                html += `<div class="wow-boxes">${boards.map((g) => `<div class="wow-board ${g.bagNo !== null ? 'is-bag' : ''}">
+                    ${showMark ? renderMarkCell(g) : ''}
+                    <div class="wow-board-boxes">${g.boxes.map(renderBox).join('')}</div>
+                </div>`).join('')}</div>`;
+            } else if (!showUnboxed) {
+                html += `<div class="wow-empty">${state.rows.length ? `${STAGE_NAME[state.stage]} 단계의 박스가 없습니다.` : '와우출고 요청이 없습니다.'}</div>`;
+            }
+            if (showUnboxed) html += renderUnboxed();
+            el.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">${html}</div>`;
+        }
+
+        function renderAll() {
+            renderStagebar();
+            renderList();
+        }
+
+        // ============================================================
+        // 불러오기
+        // ============================================================
+        async function load() {
+            if (state.loading) return;
+            state.loading = true;
+            const btn = document.getElementById('reloadBtn');
+            btn.disabled = true;
+            document.getElementById('updated').textContent = '불러오는 중...';
+            try {
+                const res = await fetch('/api/wow/view');
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(json.error || `목록을 불러오지 못했습니다 (${res.status})`);
+                state.rows = json.rows || [];
+                state.imageProxy = json.imageProxy || '';
+                state.error = '';
+                state.loadedAt = Date.now();
+                view = buildView(state.rows);
+                // 사라진 박스(출고 7일 지남 · 발주취소)의 펼침 기록은 지운다
+                for (const id of [...state.expanded]) if (!view.boxById.has(id)) state.expanded.delete(id);
+                const d = new Date();
+                document.getElementById('updated').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())} 기준`;
+            } catch (e) {
+                console.error('쉽먼트 중국 불러오기 오류:', e);
+                state.error = e.message || '목록을 불러오지 못했습니다.';
+                document.getElementById('updated').textContent = state.rows.length ? '새로 불러오지 못했습니다 (이전 목록)' : '';
+            } finally {
+                state.loading = false;
+                btn.disabled = false;
+                renderAll();
+            }
+        }
+
+        // ── 단계 탭 ──
+        document.getElementById('stagebar').addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-stage]');
+            if (!btn || btn.dataset.stage === state.stage) return;
+            state.stage = btn.dataset.stage;
+            renderAll();
+        });
+
+        // ── 박스 머리줄을 누르면 상품 표를 펼치고 접는다 (서류 링크는 제 할 일만) · [모두 펼치기] ──
+        document.getElementById('list').addEventListener('click', (e) => {
+            if (e.target.closest('#expandAllBtn')) {
+                const boxes = view.byStage[state.stage] || [];
+                const allOpen = boxes.every((b) => state.expanded.has(b.id));
+                for (const b of boxes) { if (allOpen) state.expanded.delete(b.id); else state.expanded.add(b.id); }
+                renderList();
+                return;
+            }
+            const head = e.target.closest('.wow-box-head');
+            const section = head && head.closest('[data-box]');
+            if (!section || e.target.closest('a, button:not(.wow-toggle)')) return;
+            const id = section.dataset.box;
+            if (!state.expanded.delete(id)) state.expanded.add(id);
+            const box = view.boxById.get(id);
+            if (box) section.outerHTML = renderBox(box);
+            const boxes = view.byStage[state.stage] || [];
+            const all = document.getElementById('expandAllBtn');
+            if (all) all.textContent = boxes.every((b) => state.expanded.has(b.id)) ? '모두 접기' : '모두 펼치기';
+        });
+
+        document.getElementById('reloadBtn').addEventListener('click', load);
+        // 다른 탭에 있다 돌아오면, 오래됐을 때만 다시 읽는다
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && Date.now() - state.loadedAt > AUTO_RELOAD_MS) load();
+        });
+
+        renderStagebar();
+        load();
+    </script>
+</body>
+</html>

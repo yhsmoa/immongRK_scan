@@ -1226,6 +1226,11 @@ app.get('/stockPrepare', (req, res) => {
     res.sendFile(path.join(__dirname, 'stockPrepare.html'));
 });
 
+// 쉽먼트 > 쉽먼트 중국 — 1688-invoice 와우출고(위해 창고) 진행 상황 보기 전용 (관리자 전용, routes/rkWow.js /api/wow/view)
+app.get('/shipmentChina', (req, res) => {
+    res.sendFile(path.join(__dirname, 'shipmentChina.html'));
+});
+
 app.get('/shipScan', (req, res) => {
     res.sendFile(path.join(__dirname, 'shipScan.html'));
 });

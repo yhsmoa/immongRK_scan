@@ -28,6 +28,7 @@ const DUP_NAME = '이미 가입된 이름입니다.';
 const ADMIN_ONLY = [
   '/ranking', '/summary', '/warehouse', '/shortage', '/labelsettings', '/analytics', '/dbinfo', '/users',
   '/importchina', '/scan', '/shipprepare', '/shipinspect',
+  '/shipmentchina', '/api/wow/view',   // 쉽먼트 중국 — 사원은 🇨🇳 위해 박스를 보지 않는다 (쉽먼트 관리와 같은 기준)
   '/api/ranking', '/api/analytics', '/api/shortage', '/api/coupang-info', '/api/warehouse',
   '/api/salesdata', '/api/importchina', '/api/users',
   '/api/orders/summary', '/api/orders/fill-prepared-zero', '/api/orders/update-process-type', '/api/orders/update-prepared',
