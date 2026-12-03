@@ -297,8 +297,12 @@ async function insertKoreanOrders(headerTable, itemTable, koreanOrders, prefix) 
 
 // ── 모바일 입고 찾은 수량 · 박스 상태 판정은 routes/rkMarks.js (2026-11-02 — 찾음/없음 → 숫자 기록, 박스 단위 판정) ──
 
+// 박스 크기 — 출고스캔(/shipScan) 크기 버튼과 같은 목록. 모바일 박스 크기 변경 · 박스 나누기(한국 · 🇨🇳 위해)가 같이 쓴다
+const BOX_SIZES = ['극소', '소', '중', '대', '대2'];
+
 module.exports = {
   supabase,
+  BOX_SIZES,
   insertKoreanOrders,
   dateToYmd, tsToKst, dash, str, ymdToDate, kstToTs,
   emptyToNull, placeholderToNull, toInt, toNum,

@@ -37,8 +37,18 @@ const ADMIN_ONLY = [
 ];
 const isAdminOnly = (p) => ADMIN_ONLY.some((a) => p === a || p.startsWith(a + '/'));
 
+// 다른 서버가 부르는 경로(정규화한 경로 · POST 만) — 로그인 쿠키가 아니라 공유 열쇠로 확인한다
+//   열쇠 = 환경변수 WOW_SERVICE_KEY (부르는 쪽 1688-invoice 에도 같은 값). 요청 헤더 x-service-key 로 온다
+//   열쇠가 없거나 SERVICE_KEY_MIN 자보다 짧으면 이 경로는 닫혀 있다(401) — 로그인한 사람도 못 부른다
+const SERVICE_PATHS = ['/api/wow/box-split'];   // 중국 모바일 [박스 나누기] (routes/rkWowSplit.js)
+const SERVICE_KEY = String(process.env.WOW_SERVICE_KEY || '');
+const SERVICE_KEY_MIN = 32;
+
 const json = express.json({ limit: '10kb' });
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+// 길이가 달라도 걸리는 시간이 같도록 해시끼리 견준다
+const serviceKeyOk = (got) => SERVICE_KEY.length >= SERVICE_KEY_MIN && typeof got === 'string' && got.length > 0
+  && crypto.timingSafeEqual(Buffer.from(sha256(got), 'hex'), Buffer.from(sha256(SERVICE_KEY), 'hex'));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const readToken = (cookie) => (/(?:^|;\s*)rk_sid=([^;]+)/.exec(cookie || '') || [])[1];
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !/^\/[/\\]/.test(n) ? n : '/');
@@ -175,6 +185,10 @@ module.exports = function (app, io) {
       return res.sendStatus(400);
     }
     if (p.endsWith('.html')) return res.sendStatus(404);
+    if (SERVICE_PATHS.includes(p)) {
+      if (req.method !== 'POST' || !serviceKeyOk(req.headers['x-service-key'])) return res.status(401).json({ error: '허용되지 않은 요청입니다.' });
+      return next();
+    }
     const user = await userOf(readToken(req.headers.cookie));
     if (!user) {
       if (p.startsWith('/api/') || p === '/header' || req.method !== 'GET') return res.status(401).json({ error: '로그인이 필요합니다.' });

@@ -106,6 +106,7 @@ app.use(require('./routes/rkShippingList'));
 app.use(require('./routes/rkShipScan'));
 app.use(require('./routes/rkAllocate')); // 신규 발주서 가상버전 [배정] — 재고+입고 통합 배정 (docs/plan-neworder-virtual.md)
 app.use(rkWow); // 와우출고 — 위해 창고 배정·위해 박스를 구매 DB 와 맞추기 (/api/wow/*, docs/plan-wow.md)
+app.use(require('./routes/rkWowSplit')); // 와우출고 박스 나누기 — 1688-invoice 중국 모바일이 부른다 (POST /api/wow/box-split, 공유 열쇠)
 app.use(require('./routes/rkAdItems'));
 app.use(require('./routes/rkLabel'));   // 라벨 출력 연동 (label-service 임베드)
 app.use(require('./routes/rkShipDocs')); // 쉽먼트 [순서정리] — 쿠팡 부착문서·동봉문서 PDF 재정렬

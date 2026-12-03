@@ -655,7 +655,7 @@ router.post('/api/mobile/memo', async (req, res) => {
 //   바꾸는 건 rk_ship_boxes.box_size 한 열뿐 — 박스 안 상품 배정·찾음/없음·가상확정 수량은 그대로다 (PC 출고스캔의 크기 변경과 같은 범위).
 //   이미 뽑은 박스 라벨(bx_size)은 옛 크기가 되므로 화면이 재출력을 안내한다. 순서정리 도장·라벨출력은 DB 를 다시 읽어 새 크기로 나온다.
 //   body: { orderNumber, boxNo, boxSize, worker }  → { ok, orderNumber, boxNo, prevSize, boxSize }
-const BOX_SIZES = ['극소', '소', '중', '대', '대2'];   // 출고스캔(/shipScan) 크기 버튼과 같은 목록
+const BOX_SIZES = S.BOX_SIZES;   // 출고스캔(/shipScan) 크기 버튼과 같은 목록 (routes/rkShared.js)
 router.post('/api/inbound/mobile-box-size', async (req, res) => {
   try {
     const orderNumber = String(req.body.orderNumber || '').trim();

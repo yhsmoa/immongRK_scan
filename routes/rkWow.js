@@ -9,6 +9,8 @@
  *     줄이 같아도 박스 부가 정보(입고예정일 · 총 박스 수 · 센터 연락처/주소 — 1688-invoice 화면 · 택배엑셀용)가 다르면 다시 밀어준다.
  *     중국 작업자가 모바일에서 박스 크기를 바꿨으면(ft_wow_boxes.packed_box_size) 위해 박스의 크기를 그 값으로 맞춘다 (2026-11-24).
  *     중국에서 [발주취소] 한 박스(ft_wow_boxes.cancelled_at)는 위해 박스를 지우고 그 수량만큼 위해 배정을 줄인다 → 발주서에 부족이 다시 생긴다 (2026-11-24).
+ *   박스 나누기 마무리 resolveSplits — 중국 모바일 [박스 나누기](routes/rkWowSplit.js)가 구매 DB 를 나눈 뒤 로켓 박스에 쓰다 끊겼으면 이어서 끝낸다 (2026-12-04).
+ *     구매 DB 는 그런 발주서의 밀어주기를 WOW_SPLIT_PENDING 으로 거절한다 → push 가 먼저 마무리하고 다시 보낸다. 끌어오기도 발주서를 손대기 전에 먼저 마무리한다.
  *   서버 프로세스 1개 전제(Procfile) — 줄 세우기는 이 프로세스 안에서만 유효하다.
  *
  *   GET  /api/wow/status?orderNumbers=a,b → { orders:{ 발주번호: 'ok'|'diff' } }  (위해 배정·박스가 양쪽 어디에도 없는 발주서는 빠진다)
@@ -20,6 +22,7 @@ const express = require('express');
 const S = require('./rkShared');
 const M = require('./rkMarks');
 const W = require('./rkWeihai');
+const WowSplit = require('../wowSplit');
 
 const router = express.Router();
 const sb = S.supabase;
@@ -198,7 +201,14 @@ async function setItemQty(it, q) {
 }
 
 // ── 밀어주기 ──
-const WOW_MSG = { WOW_SHORT: '위해 창고 잔여수량 부족', WOW_BARCODE_NOT_FOUND: '위해 창고에 없는 상품', WOW_BOX_PICKED: '중국에서 이미 담은 박스', WOW_INVALID_INPUT: '구매 DB 입력 오류' };
+const WOW_MSG = {
+  WOW_SHORT: '위해 창고 잔여수량 부족', WOW_BARCODE_NOT_FOUND: '위해 창고에 없는 상품', WOW_BOX_PICKED: '중국에서 이미 담은 박스', WOW_INVALID_INPUT: '구매 DB 입력 오류',
+  // 박스 나누기 (routes/rkWowSplit.js · 구매 DB 019_wow_box_split.sql)
+  WOW_SPLIT_PENDING: '앞선 박스 나누기를 반영하는 중입니다', WOW_SPLIT_DOCS: '부착문서 · 동봉문서가 등록된 박스는 나눌 수 없습니다',
+  WOW_SPLIT_BOX_EXISTS: '새 박스 번호가 이미 쓰이고 있습니다', WOW_SPLIT_STALE: '박스 내용이 로켓 발주서와 다릅니다',
+  WOW_BOX_NOT_FOUND: '박스를 찾을 수 없습니다', WOW_BOX_CANCELLED: '발주취소된 박스입니다', WOW_BOX_ALREADY_PICKED: '이미 작업완료한 박스입니다',
+  WOW_PICK_OVER: '찾은 수량이 요청 수량보다 많은 상품이 있습니다',
+};
 // 구매 DB 거절은 err.wow = { code, list } — 연결 오류는 wow 없음
 function wowError(error) {
   const msg = String((error && error.message) || error || '');
@@ -215,7 +225,17 @@ async function sendOrder(no, o, adj) {
 }
 // 줄 세운 안에서만 부른다. opts.force: 로켓에 위해 배정·박스가 없어도 보낸다(구매 DB 에만 남은 예약 풀기)
 //   → { skipped } | { trimmed:[바코드] }
+//   WOW_SPLIT_PENDING: 중국에서 박스를 나눴는데 로켓 박스에 아직 못 쓴 발주서 — 먼저 마무리하고 한 번 더 보낸다
 async function push(no, adj, opts) {
+  try {
+    return await pushOnce(no, adj, opts);
+  } catch (e) {
+    if (!e.wow || e.wow.code !== 'WOW_SPLIT_PENDING') throw e;
+    await resolveSplits(no);
+    return pushOnce(no, adj, opts);
+  }
+}
+async function pushOnce(no, adj, opts) {
   let o = (await loadRocket([no])).get(no);
   if (!hasWow(o) && !(opts && opts.force)) return { skipped: true, trimmed: [] };
   try {
@@ -294,6 +314,89 @@ async function commitAllocated(added) {
   return { trimmed, failed };
 }
 
+// ── 박스 나누기 마무리 — 구매 DB 의 나눔 기록(ft_wow_box_splits · 1688-invoice supabase/storage/019_wow_box_split.sql)대로 로켓 박스를 맞춘다 ──
+//   나눔 한 건: 시작 → 확정(committed_at — 구매 DB 는 이미 나뉨) 또는 취소(aborted_at) → 끝(rk_done_at). 시작은 routes/rkWowSplit.js 가 한다.
+//   아래 함수는 모두 줄 세운 안에서만 부른다 (wowOrder)
+async function splitRpc(fn, args) {
+  const { data, error } = await W.odb.rpc(fn, args);
+  if (error) throw wowError(error);
+  return data;
+}
+// 안 끝난 나눔 — no 가 없으면 이 계정의 전부
+async function openSplits(no) {
+  const uid = await W.accountId();
+  return W.pageAll(() => W.odb.rpc('ft_wow_box_splits_open', { p_user_id: uid, p_order_number: no || null }));
+}
+// 새 위해 박스 번호 선점 — 빈 위해 박스를 만든다. 그 번호를 다른 박스가 쓰고 있으면 err.boxTaken
+//   (발주번호, 박스번호) 유일 제약이 거절하는 것이 기본이고, 만든 뒤 그 번호가 하나뿐인지 한 번 더 본다
+//   (한국 박스를 만드는 길은 이 줄 세우기 밖이라 같은 순간에 같은 번호를 집을 수 있다)
+const UNIQUE_VIOLATION = '23505';
+const boxTaken = (boxNo) => Object.assign(new Error(`📦${boxNo} 번호를 다른 박스가 쓰고 있습니다`), { boxTaken: true });
+async function reserveBox(no, boxNo, size) {
+  const { data, error } = await sb.from('rk_ship_boxes')
+    .insert({ order_number: no, box_no: boxNo, box_size: size, origin: WH, is_virtual: true }).select('id, box_no, origin').single();
+  if (error) throw error.code === UNIQUE_VIOLATION ? boxTaken(boxNo) : error;
+  const { count, error: e2 } = await sb.from('rk_ship_boxes').select('id', { count: 'exact', head: true }).eq('order_number', no).eq('box_no', boxNo);
+  if (e2 || count !== 1) {
+    await deleteBox(data).catch((e3) => console.error('[rk] wow 선점 박스 되돌리기 실패', no, boxNo, e3.message));
+    throw e2 || boxTaken(boxNo);
+  }
+  return data;
+}
+// 선점만 하고 못 쓴 박스 지우기 — 줄이 하나도 없는 위해 박스일 때만
+async function dropReserved(no, boxNo) {
+  const { data: b, error } = await sb.from('rk_ship_boxes').select('id, origin').eq('order_number', no).eq('box_no', boxNo).maybeSingle();
+  if (error) throw error;
+  if (!b || b.origin !== WH) return;
+  const { count, error: e2 } = await sb.from('rk_ship_box_items').select('id', { count: 'exact', head: true }).eq('box_id', b.id);
+  if (e2) throw e2;
+  if (!count) await deleteBox(b);
+}
+// 박스 줄 := lines [{ barcode, qty }] — "이 값으로" 라 몇 번을 해도 같다. names: 바코드 → 상품명 (새 줄에 쓴다)
+async function writeBoxLines(no, box, lines, names) {
+  const items = await S.pageAll(() => sb.from('rk_ship_box_items').select('id, barcode, qty').eq('box_id', box.id).order('id', { ascending: true }));
+  const ops = WowSplit.lineOps(items, lines);
+  if (ops.add.length) {
+    const { error } = await sb.from('rk_ship_box_items').insert(ops.add.map((l) => ({
+      box_id: box.id, order_number: no, barcode: l.barcode, product_name: names.get(l.barcode) || null,
+      qty: l.qty, virtual_qty: l.qty, virtual_codes: { [WH]: l.qty },
+    })));
+    if (error) throw error;
+  }
+  for (const x of ops.set) await setItemQty(x.item, x.qty);
+  for (const it of ops.del) await setItemQty(it, 0);
+}
+// 확정된 나눔을 로켓 박스에 쓴다 — 새 박스 줄 := moves, 원래 박스 줄 := from_lines
+//   새 박스를 먼저 쓴다: 중간에 끊겨도 수량이 사라진 상태는 없고(잠깐 양쪽에 있을 뿐), 다시 하면 맞는다
+async function applySplit(no, sp) {
+  const { data: boxes, error } = await sb.from('rk_ship_boxes').select('id, box_no, origin')
+    .eq('order_number', no).in('box_no', [sp.from_box_no, sp.new_box_no]);
+  if (error) throw error;
+  const from = (boxes || []).find((b) => b.box_no === sp.from_box_no);
+  let neo = (boxes || []).find((b) => b.box_no === sp.new_box_no);
+  if (!from || from.origin !== WH) throw new Error(`박스 나누기 반영 실패: 📦${sp.from_box_no} 위해 박스가 로켓에 없습니다`);
+  if (neo && neo.origin !== WH) throw new Error(`박스 나누기 반영 실패: 📦${sp.new_box_no} 번호를 한국 박스가 쓰고 있습니다`);
+  if (!neo) neo = await reserveBox(no, sp.new_box_no, sp.box_size);
+  const named = await S.pageAll(() => sb.from('rk_ship_box_items').select('id, barcode, product_name').eq('box_id', from.id).order('id', { ascending: true }));
+  const names = new Map(named.map((it) => [it.barcode, it.product_name]));
+  await writeBoxLines(no, neo, sp.moves || [], names);
+  await writeBoxLines(no, from, sp.from_lines || [], names);
+}
+// 나눔 한 건 끝내기 → 그 나눔의 기록 (committed_at 이 있으면 나눠진 것)
+//   시작만 된 나눔은 먼저 취소를 건다 — 확정과 같은 잠금이라 둘 중 하나만 되고, 돌아온 기록이 어느 쪽이 됐는지 말해 준다
+//   (확정 요청의 응답만 잃었을 때도 이렇게 결과를 안다)
+async function finishSplit(no, sp) {
+  let row = sp;
+  if (!row.committed_at && !row.aborted_at) row = await splitRpc('ft_wow_box_split_abort', { p_split_id: sp.id });
+  if (row.committed_at) await applySplit(no, row);
+  else await dropReserved(no, row.new_box_no);
+  await splitRpc('ft_wow_box_split_done', { p_split_id: row.id });
+  return row;
+}
+async function resolveSplits(no) {
+  for (const sp of await openSplits(no)) await finishSplit(no, sp);
+}
+
 // ── 끌어오기 ──
 // 발주서 하나에 할 일 — 담은 줄 반영 · 출고 박스 · 어긋남
 function pullWork(o, st) {
@@ -336,9 +439,10 @@ async function cancelledOrders() {
 }
 async function pull() {
   // 로켓 쪽: 출고 안 된 위해 박스가 있거나 진행중 발주서의 위해 배정이 있는 발주서 (처리완료 발주서의 행은 기존 재고·입고처럼 남아 있다)
-  const [cn, dropped, rb, rr] = await Promise.all([
+  const [cn, dropped, pending, rb, rr] = await Promise.all([
     orderState(null),
     cancelledOrders().then((list) => new Set(list)),
+    openSplits(null).then((list) => new Set(list.map((sp) => String(sp.order_number)))),   // 박스 나누기가 안 끝난 발주서
     S.pageAll(() => sb.from('rk_ship_boxes').select('order_number').eq('origin', WH).is('shipped_at', null).order('id', { ascending: true })),
     S.listActiveOrderNumbers('rk_orders').then((active) => S.chunked(active, 200, (part) => S.pageAll(() => sb.from('rk_shipping_list')
       .select('order_number').eq('source', WH).eq('status', '출고예정').in('order_number', part).order('id', { ascending: true })))),
@@ -347,7 +451,7 @@ async function pull() {
   const pre = await loadRocket(mine);
   const extra = mine.filter((no) => !cn.has(no));
   if (extra.length) for (const [no, st] of await orderState(extra)) cn.set(no, st);
-  const nos = [...new Set([...cn.keys(), ...mine, ...dropped])];
+  const nos = [...new Set([...cn.keys(), ...mine, ...dropped, ...pending])];
   const [rk, meta] = await Promise.all([
     loadRocket(nos.filter((no) => !pre.has(no))).then((m) => new Map([...pre, ...m])),
     wowBoxes(nos, [...Object.values(BOX_META), 'packed_box_size'].join(', ')),
@@ -359,9 +463,12 @@ async function pull() {
     const d0 = desiredOf(rk.get(no));
     const metaDiff = !sameMeta(no, d0, meta);
     const sizes0 = sizeWork(no, rk.get(no), meta);
-    if (!w0.picks.length && !w0.ship.length && !sizes0.length && !metaDiff && !dropped.has(no) && sameState(d0, st)) continue;
+    if (!w0.picks.length && !w0.ship.length && !sizes0.length && !metaDiff && !dropped.has(no) && !pending.has(no) && sameState(d0, st)) continue;
     try {
       await wowOrder(no, async (p) => {
+        // 안 끝난 박스 나누기부터 마무리한다 — 나누기 전 박스 줄로 담은 수량을 견주면 새 박스로 간 수량을 "적게 담음" 으로 잘못 줄인다
+        //   (위에서 본 목록은 줄 세우기 전 것이라, 안에서 다시 읽는다)
+        await resolveSplits(no);
         // 줄 세운 안에서 양쪽을 다시 읽는다 (그사이 중국에서 [담기 취소] 했으면 옛 담은 수량으로 줄이지 않게)
         const [rk1, st1, meta1] = await Promise.all([loadRocket([no]), orderState([no]), wowBoxes([no], 'packed_box_size, cancelled_at')]);
         let o = rk1.get(no);
@@ -539,3 +646,5 @@ router.post('/api/wow/pull', async (req, res) => {
 
 module.exports = router;
 Object.assign(router, { WH, available, boxStages, pull, wowOrder, syncOrder, syncOrders, shrink, commitAllocated, pushDocs });
+// 박스 나누기(routes/rkWowSplit.js)가 쓰는 것 — 로켓 상태 읽기 · 구매 DB 거절 읽기 · 나눔 마무리
+Object.assign(router, { WOW_MSG, loadRocket, wowError, splitRpc, reserveBox, finishSplit, resolveSplits });
