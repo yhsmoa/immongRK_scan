@@ -459,6 +459,30 @@ router.post('/api/inbound/mobile-check', async (req, res) => {
 // ============================================================
 const firstBoxNo = (bxs) => (bxs && bxs.length ? Math.min(...bxs.map((b) => b.boxNo)) : Infinity);
 
+// 재고 카드의 동선 순서 (2026-12-09) — 위치 '101A11' = 랙 줄 101 · A(왼쪽 열)/B(오른쪽 열) · 칸 11
+//   A 열을 줄 순서대로 끝까지 돈 뒤 B 열로 넘어간다: 101A11 › 101A12 › 102A12 › … › 101B11 › 102B11
+//     (전에는 글자 순이라 101A11 › 101B11 › 102A12 — 줄마다 왼쪽 · 오른쪽을 오갔다)
+//   랙 모양이 아닌 위치는 전과 같은 자리: 숫자로 시작('26여름33') · 빈 값 = 랙 앞, 글자로 시작('박스') = 랙 뒤
+//   카드를 보여 주는 순서에만 쓴다 — 박스 배정(assignVirtualBoxes)이 읽는 행 순서(loadAllModeRows)는 그대로라, 이미 적은 찾음 기록과 어긋나지 않는다
+const RACK_LOC = /^\d+([A-Za-z])/;
+const walkKey = (loc) => {
+  const text = String(loc == null ? '' : loc).trim();
+  const m = RACK_LOC.exec(text);
+  return m ? { zone: 1, side: m[1].toUpperCase(), text } : { zone: text === '' || /^\d/.test(text) ? 0 : 2, side: '', text };
+};
+const walkLocCmp = (a, b) => {
+  const x = walkKey(a), y = walkKey(b);
+  return (x.zone - y.zone) || x.side.localeCompare(y.side) || x.text.localeCompare(y.text, 'ko', { numeric: true });
+};
+// [전체] 모드 카드 순서: 박스 번호 › 입고 먼저 › (재고끼리) 동선. 그 밖은 loadAllModeRows 의 순서 그대로 (안정 정렬)
+const allCardCmp = (a, b) => {
+  const boxA = firstBoxNo(a.boxes), boxB = firstBoxNo(b.boxes);
+  if (boxA !== boxB) return boxA - boxB;
+  const stockA = a.source === '재고', stockB = b.source === '재고';
+  if (stockA !== stockB) return stockA ? 1 : -1;
+  return stockA ? walkLocCmp(a.위치, b.위치) : 0;
+};
+
 // 목록 — 진행중(DONE 아님) 발주서 중 가상 박스(virtual_qty>0)가 있는 것만, (발주서, 박스) 단위. 모양은 mobile-orders 와 같다
 router.get('/api/mobile/all-orders', async (req, res) => {
   try {
@@ -546,8 +570,8 @@ router.get('/api/mobile/all-list', async (req, res) => {
       const shareTotal = assigned[i].length ? assigned[i].reduce((s, b) => s + (b.virtualQty || 0), 0) : (parseInt(r.출고개수, 10) || 0);
       out.push({ ...r, img: img[r.바코드] || null, boxes: mine, shareTotal, 재고위치: stockLocs[r.바코드] || [] });
     });
-    // 박스 번호 순 → 같은 박스 안은 위 동선 순서 그대로 (stable sort)
-    out.sort((a, b) => firstBoxNo(a.boxes) - firstBoxNo(b.boxes));
+    // 박스 번호 순 → 같은 박스 안은 입고 먼저, 재고는 A 열 › B 열 동선 (allCardCmp)
+    out.sort(allCardCmp);
     // 출고완료 박스 (2026-11-02): 카드를 주지 않는다 — 나간 박스에 찾음을 적으면 쉽먼트 숫자와 어긋난다
     if (boxNo > 0 && ((vb[orderNumber] || {}).shipped || new Set()).has(boxNo)) return res.json({ rows: [], boxNo, boxExists, shipped: true, mixed: null });
     res.json({ rows: out, boxNo, boxExists, mixed: mixedInboundCodes(vb[orderNumber], boxNo) });

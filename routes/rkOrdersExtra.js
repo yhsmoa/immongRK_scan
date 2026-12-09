@@ -138,7 +138,7 @@ async function shipScanOrders(orderNumbers, opts) {
         입력상태: vq > 0 ? (ri ? ri.state : 'none') : 'real',
         가상확정: !!(rd && rd.allFound),                     // (예전 이름) 박스가 완료·부족 없음
         박스정보: `${box.box_no}-${box.box_size}`,
-        위해박스: box.origin === Wow.WH,                     // 🇨🇳 중국에서 바로 출고하는 박스 (순서지정·출고완료 대상 아님 · CJ 엑셀에서는 '중국롯데택배' 시트)
+        위해박스: box.origin === Wow.WH,                     // 🇨🇳 중국에서 바로 출고하는 박스 (순서지정·출고완료 대상 아님 · CJ 엑셀에서는 '중국쉽먼트' 시트)
         위해단계: (wowStages && box.origin === Wow.WH && wowStages.get(`${order.발주번호}|${box.box_no}`)) || undefined,   // 와우출고 단계 (opts.wowStage)
         박스상태: rd ? rd.state : '실제',
         박스입력: rd ? `${rd.done}/${rd.total}` : '0/0',
@@ -485,10 +485,14 @@ router.post('/api/shipment/export', async (req, res) => {
 });
 
 // ── CJ 운송장 내보내기 ──
-//   시트 'CJ운송장'     = 한국에서 CJ 로 보내는 박스 (CJ 에 올리는 접수 양식 — 첫 시트)
-//   시트 '중국롯데택배' = 🇨🇳 위해 박스 (중국에서 바로 출고) — 같은 양식. 위해 박스가 있을 때만, 관리자에게만 (사원은 위해 박스를 보지 않는다)
-const CJ_SHEET = 'CJ운송장';
-const WH_SHEET = '중국롯데택배';
+//   같은 양식의 시트 세 장 (2026-12-09 — 전에는 'CJ운송장' + 위해 박스가 있을 때만 '중국롯데택배')
+//     '한국쉽먼트' = 한국에서 CJ 로 보내는 박스 (CJ 에 올리는 접수 양식 — 첫 시트)
+//     '중국쉽먼트' = 🇨🇳 위해 박스 (중국에서 바로 출고)
+//     '한국+중국'  = 둘 다 (발주서의 박스를 한 번에 볼 때)
+//   중국 · 한국+중국 시트는 관리자에게만 (사원은 위해 박스를 보지 않는다). 위해 박스가 없어도 시트는 머리글만 두고 만든다 — 파일 모양이 늘 같게
+const KR_SHEET = '한국쉽먼트';
+const WH_SHEET = '중국쉽먼트';
+const ALL_SHEET = '한국+중국';
 const CJ_COLUMNS = [['물류센터', 15], ['연락처', 30], ['주소', 75], ['박스타입', 15], ['발주번호', 60]];   // [머리글 = 행의 키, 열 너비]
 
 /** 접수 양식 시트 한 장 — 머리글 + 박스 하나당 한 행 */
@@ -521,7 +525,7 @@ router.post('/api/shipment/export-cj', async (req, res) => {
     const processedBoxes = new Set();
     orders.forEach((order) => {
       // 수량 = 박스의 스캔수량 합 (실제 + 가상, 2026-11-03). 총 M박스 = 발주서의 상품 담긴 박스 전체(출고된 것 · 위해 박스 포함)
-      //   위해 박스는 한국에서 CJ 로 보내지 않는다 — 행에 _wh 를 달아 '중국롯데택배' 시트로 보낸다
+      //   위해 박스는 한국에서 CJ 로 보내지 않는다 — 행에 _wh 를 달아 '중국쉽먼트' 시트로 보낸다
       const scannedProducts = order.상품정보.filter((p) => p.스캔수량 > 0 && p.박스정보 && p.박스정보 !== '-' && (withWeihai || !p.위해박스));
       const qtyByBox = new Map();   // 박스번호 → 그 박스에 담긴 수량
       for (const p of scannedProducts) {
@@ -549,9 +553,11 @@ router.post('/api/shipment/export-cj', async (req, res) => {
     if (ordered === true) cjData.sort((a, b) => a._seq - b._seq);
 
     const workbook = await XlsxPopulate.fromBlankAsync();
-    const whRows = cjData.filter((d) => d._wh);
-    fillCjSheet(workbook.sheet(0).name(CJ_SHEET), cjData.filter((d) => !d._wh));
-    if (whRows.length) fillCjSheet(workbook.addSheet(WH_SHEET), whRows);
+    fillCjSheet(workbook.sheet(0).name(KR_SHEET), cjData.filter((d) => !d._wh));
+    if (withWeihai) {
+      fillCjSheet(workbook.addSheet(WH_SHEET), cjData.filter((d) => d._wh));
+      fillCjSheet(workbook.addSheet(ALL_SHEET), cjData);
+    }
 
     const now = new Date();
     const yy = String(now.getFullYear()).slice(-2);
