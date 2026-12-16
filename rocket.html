@@ -903,13 +903,15 @@
             const BCS=JSON.stringify(barcodes||[]);
             return `/* 쿠팡 발주서 품목 추출 → 엑셀 다운로드
    대상 발주서 ${ids.length}건 / 보완 필요 상품 ${(barcodes||[]).length}건
-   supplier.coupang.com 로그인 탭 → F12 → Console 에 붙여넣어 실행 */
+   supplier.coupang.com 로그인 탭 → F12 → Console 에 붙여넣어 실행
+   계정에서 조회되지 않는 발주서는 건너뛰고, 조회되는 발주서만 처리한다. */
 (async () => {
   const IDS = ${IDS};
   const NEED = new Set(${BCS});
   const BASE = 'https://supplier.coupang.com/scm/purchase/order/get/';
   const DELAY_MS = 1500;   // 요청 간 간격. 짧게 줄이면 봇 차단(Akamai)에 걸릴 수 있음
   const THUMB = '492x492ex';
+  const NOT_FOUND_MSG = '발주서번호를 조회하지 못하였습니다';   // 계정에서 조회 안 되는 발주서의 응답 문구
   const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   const clean = function (s) { return (s || '').replace(/\\s+/g, ' ').trim(); };
   const toOriginal = function (u) {
@@ -927,6 +929,7 @@
 
   var AUTH_FAIL = false;
 
+  // 반환값: 품목 배열, 또는 조회되지 않는 발주서면 null
   async function parsePO(poId) {
     var res;
     try {
@@ -944,7 +947,10 @@
       if (res.status === 401 || res.status === 403 || res.status === 429) AUTH_FAIL = true;
       throw new Error('HTTP ' + res.status);
     }
-    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    const html = await res.text();
+    // 조회 안 되는 발주서: HTTP 200 + 안내 문구만 있는 빈 페이지. 차단이 아니므로 건너뛴다.
+    if (html.indexOf(NOT_FOUND_MSG) !== -1) return null;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
     if (!/발주상세/.test(doc.title || '')) {
       AUTH_FAIL = true;
       throw new Error('발주상세 페이지가 아님 — 로그인 상태를 확인하세요');
@@ -972,18 +978,26 @@
     return rows;
   }
 
-  // 한 번에 하나씩, 간격을 두고 순차 요청한다. 실패가 차단/세션만료면 즉시 중단하고
-  // 그때까지 모은 데이터라도 파일로 저장한다(계속 두드리면 차단이 더 길어짐).
+  // 한 번에 하나씩, 간격을 두고 순차 요청한다. 조회 안 되는 발주서는 건너뛰고 계속한다.
+  // 실패가 차단/세션만료면 즉시 중단하고 그때까지 모은 데이터라도 파일로 저장한다.
   const all = [];
+  const skipped = [];
+  const failed = [];
   var okCount = 0;
   for (var i = 0; i < IDS.length; i++) {
     if (i > 0) await sleep(DELAY_MS);
     try {
       const rows = await parsePO(IDS[i]);
+      if (rows === null) {
+        skipped.push(IDS[i]);
+        console.warn('[' + IDS[i] + '] 조회되지 않는 발주서 — 건너뜀 (' + (i + 1) + '/' + IDS.length + ')');
+        continue;
+      }
       all.push.apply(all, rows);
       okCount++;
       console.log('진행 ' + (i + 1) + '/' + IDS.length + ' · 누적 ' + all.length + '건');
     } catch (e) {
+      failed.push(IDS[i]);
       console.error('[' + IDS[i] + '] 실패: ' + e.message);
       if (AUTH_FAIL) {
         console.warn('%c⚠ 접근 차단/세션 만료 감지 — 즉시 중단합니다 (' + okCount + '/' + IDS.length + '건 완료)',
@@ -993,6 +1007,11 @@
       }
     }
   }
+  console.log('%c발주서 처리 ' + okCount + '건 · 건너뜀 ' + skipped.length + '건 · 실패 ' + failed.length + '건',
+              'background:#06c;color:#fff;padding:3px 10px;font-weight:bold');
+  if (skipped.length) console.warn('건너뛴 발주서(조회 불가): ' + skipped.join(', '));
+  if (failed.length) console.warn('실패한 발주서: ' + failed.join(', '));
+  window.PO_SKIPPED = skipped;
   if (!all.length) { console.warn('추출된 데이터가 없어 파일을 만들지 않습니다.'); return; }
 
   const uniq = new Map();
@@ -1004,6 +1023,12 @@
   const bad = data.filter(function (r) { return !r.sku || !r.barcode || !r.상품명 || !r.이미지; });
   if (bad.length) { console.warn('필드 누락 ' + bad.length + '건 — 아래 확인'); console.table(bad.slice(0, 30)); }
   else console.log('%c✔ 모든 행에 sku/barcode/상품명/이미지 채워짐', 'color:#0a0;font-weight:bold');
+
+  // 보완 필요 목록(NEED) 중 이번에 찾지 못한 바코드
+  const found = new Set(data.map(function (r) { return r.barcode; }));
+  const missing = Array.from(NEED).filter(function (b) { return !found.has(b); });
+  window.PO_MISSING = missing;
+  if (missing.length) console.warn('보완 필요 ' + NEED.size + '건 중 미발견 ' + missing.length + '건 — window.PO_MISSING 으로 확인');
 
   // 값은 모두 문자열로 기록 (Supabase 가 text 컬럼이라 숫자 변환 방지)
   const header = ['SKU ID', '상품명', '바코드', '이미지URL', '발주서'];
