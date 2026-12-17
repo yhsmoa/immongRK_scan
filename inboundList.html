@@ -84,13 +84,12 @@
                 </div>
                 <div class="actions">
                     <button class="btn" id="matchBtn" onclick="updateBarcodes()">바코드 업데이트</button>
-                    <button class="btn primary" onclick="document.getElementById('fileInput').click()">
+                    <button class="btn primary" onclick="openUpload()">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6M5 12l7-7 7 7"/></svg>
                         Excel 업로드
                     </button>
                     <button class="btn" id="saveBtn" onclick="saveChanges()" disabled>저장</button>
                     <button class="btn danger" onclick="deleteShipment()">삭제</button>
-                    <input type="file" id="fileInput" accept=".xlsx,.xls" style="display:none" onchange="onFilePicked(this)">
                 </div>
             </div>
 
@@ -123,18 +122,6 @@
     </div>
 
     <div id="toast"></div>
-    <div class="modal-back" id="codeModal">
-        <div class="modal">
-            <h3>출고코드 입력</h3>
-            <p>이 엑셀 원본을 저장할 출고코드를 입력하세요. (같은 출고코드는 덮어쓰기)</p>
-            <input id="codeInput" type="text" placeholder="출고코드">
-            <div class="modal-btns">
-                <button class="btn" onclick="closeCodeModal()">취소</button>
-                <button class="btn primary" onclick="confirmUpload()">업로드</button>
-            </div>
-        </div>
-    </div>
-
     <!-- 삭제 패스워드 모달 -->
     <div class="modal-back" id="pwModal">
         <div class="modal">
@@ -148,11 +135,12 @@
         </div>
     </div>
 
+    <script src="/cnInboundImport.js"></script>
+    <script src="/cnInboundUpload.js"></script>
     <script>
         fetch('/header').then(r=>r.text()).then(h=>{document.getElementById('header-container').innerHTML=h;}).catch(()=>{});
 
         let allRows=[], viewRows=[], shipments=[];
-        let pendingFile=null;
         const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         // 상품명: 첫 콤마 앞 단어가 영어+숫자 조합(모델코드)이면 연한 파란 배지
         function modelBadge(name){
@@ -313,34 +301,10 @@
         let toastTimer;
         function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3000);}
 
-        // ── 업로드 (출고코드 입력 → 업로드) ──
-        function onFilePicked(input){
-            const f=input.files[0];
-            if(!f)return;
-            pendingFile=f;
-            input.value='';
-            document.getElementById('codeInput').value='';
-            document.getElementById('codeModal').classList.add('show');
-            setTimeout(()=>document.getElementById('codeInput').focus(),50);
+        // ── 업로드 — 엑셀에서 쓸 열을 고르는 모달 (cnInboundUpload.js · 해석 규칙 cnInboundImport.js) ──
+        function openUpload(){
+            CnInboundUpload.open({ onDone:(code,message)=>{ toast(message); loadData(code); } });   // 방금 올린 출고코드를 바로 보여준다
         }
-        function closeCodeModal(){document.getElementById('codeModal').classList.remove('show');pendingFile=null;}
-        async function confirmUpload(){
-            const code=document.getElementById('codeInput').value.trim();
-            if(!code){toast('출고코드를 입력하세요.');return;}
-            if(!pendingFile){closeCodeModal();return;}
-            const fd=new FormData();fd.append('file',pendingFile);fd.append('shipmentCode',code);
-            document.getElementById('codeModal').classList.remove('show');
-            toast('업로드 중…');
-            try{
-                const res=await fetch('/api/inbound/upload',{method:'POST',body:fd});
-                const data=await res.json();
-                if(!res.ok)throw new Error(data.error||'업로드 실패');
-                toast(data.message||'업로드 완료');
-                await loadData(code);   // 방금 올린 출고코드를 바로 보여준다
-            }catch(e){toast('업로드 실패: '+e.message);}
-            pendingFile=null;
-        }
-        document.getElementById('codeInput').addEventListener('keydown',e=>{if(e.key==='Enter')confirmUpload();if(e.key==='Escape')closeCodeModal();});
 
         // ── 선택(체크박스) ──
         const sel=new Set();                 // 선택된 행 id

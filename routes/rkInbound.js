@@ -1,16 +1,14 @@
 /**
  * CN입고 도메인 — 입고리스트 (엑셀 원본 적재)
  * 구조: rk_cn_shipments (출고코드 헤더) 1 : N rk_cn_shipment_items (아이템)
- * 파싱 규칙은 기존 importChina 와 동일 (Sheet3 / B열 'BR' 박스만 / A=팔렛 B=박스명 C=중국번호 H=상품명 J=수량 K=바코드)
+ * 엑셀 양식은 고정하지 않는다 — 화면(cnInboundUpload.js)에서 시트 · 머리글 · 열을 골라 읽은 행을 받는다. 해석 규칙은 ../cnInboundImport.js
  */
 const express = require('express');
-const multer = require('multer');
-const xlsx = require('xlsx');
 const S = require('./rkShared');
 
-const upload = multer({ storage: multer.memoryStorage() });
 const router = express.Router();
 const sb = S.supabase;
+const CnInboundImport = require('../cnInboundImport');
 const VirtualPack = require('../virtualPack');   // virtual_codes 정리(trimCodes/sumCodes/STOCK_KEY) — 모바일 입고 박스 칩 배정용
 
 // 상품명에서 모델코드 추출 (상품명 배지 기준):
@@ -129,19 +127,56 @@ router.get('/api/inbound/list', async (req, res) => {
   }
 });
 
-// 엑셀 원본 업로드 (헤더 upsert → 아이템 교체)
-router.post('/api/inbound/upload', upload.single('file'), async (req, res) => {
+// 엑셀 업로드 — 화면에서 고른 열로 읽은 행을 저장한다 (출고코드 하나 = 한 번의 업로드, 같은 코드는 덮어쓰기)
+//   body: { shipmentCode, items:[{ row, box_name, barcode, quantity, product_name, order_number, pallet }], replace? }
+//   이미 있는 출고코드면 409 { needConfirm, counts, token } — 덮어쓰면 그 코드의 출고배정 · 재고정리 기록도 cascade 로 지워지므로
+//   건수를 보여 주고 확인받는다. 확인한 화면은 token 을 replace 로 다시 보낸다 (그사이 건수가 바뀌면 다시 409).
+//   저장 순서: 새 행 넣기 → 옛 행 지우기. 넣다가 실패하면 넣은 행만 되돌려 기존 데이터가 남는다.
+const countBy = async (table, shipmentId) => {
+  const { count, error } = await sb.from(table).select('id', { count: 'exact', head: true }).eq('shipment_id', shipmentId);
+  if (error) throw error;
+  return count || 0;
+};
+// 저장이 중간에 실패했을 때 — 이번에 넣은 행만 지운다 (새 출고코드면 코드째)
+async function undoUpload(shipmentId, existed, oldMaxId) {
+  if (oldMaxId) {
+    // 옛 행 삭제는 끝났는데 응답만 끊긴 경우가 있다 → 옛 행이 없으면 새 행이 유일한 데이터라 지우지 않는다
+    const { data, error } = await sb.from('rk_cn_shipment_items').select('id').eq('shipment_id', shipmentId).lte('id', oldMaxId).limit(1);
+    if (error) throw error;
+    if (!data.length) return;
+  }
+  const { error } = existed
+    ? await sb.from('rk_cn_shipment_items').delete().eq('shipment_id', shipmentId).gt('id', oldMaxId)
+    : await sb.from('rk_cn_shipments').delete().eq('id', shipmentId);
+  if (error) throw error;
+}
+router.post('/api/inbound/upload', async (req, res) => {
+  const body = req.body || {};
+  const shipmentCode = String(body.shipmentCode || '').trim();
+  // 배포 전에 열어 둔 화면은 파일을 그대로 보낸다 (items 없음)
+  if (!Array.isArray(body.items)) return res.status(400).json({ error: '업로드 방식이 바뀌었습니다. 페이지를 새로고침한 뒤 다시 올려 주세요.' });
+  if (!shipmentCode) return res.status(400).json({ error: '출고코드가 입력되지 않았습니다.' });
+  let rows;
+  try { rows = CnInboundImport.normalizeItems(body.items); }
+  catch (e) { return res.status(400).json({ error: e.message }); }
+
   try {
-    if (!req.file) return res.status(400).json({ error: '파일이 업로드되지 않았습니다.' });
-    const shipmentCode = (req.body.shipmentCode || '').trim();
-    if (!shipmentCode) return res.status(400).json({ error: '출고코드가 입력되지 않았습니다.' });
+    // 1) 이미 있는 출고코드면 함께 지워질 기록을 확인받는다
+    const { data: found, error: e0 } = await sb.from('rk_cn_shipments').select('id').eq('shipment_code', shipmentCode).maybeSingle();
+    if (e0) throw e0;
+    let oldMaxId = 0;
+    if (found) {
+      const [items, allocs, arranges] = await Promise.all(['rk_cn_shipment_items', 'rk_cn_shipping', 'rk_cn_stock_arranges'].map((t) => countBy(t, found.id)));
+      const token = [found.id, items, allocs, arranges].join('-');
+      if (items + allocs + arranges > 0 && body.replace !== token) {
+        return res.status(409).json({ needConfirm: true, counts: { items, allocs, arranges }, token, error: '이미 있는 출고코드입니다.' });
+      }
+      const { data: last, error: eLast } = await sb.from('rk_cn_shipment_items').select('id').eq('shipment_id', found.id).order('id', { ascending: false }).limit(1);
+      if (eLast) throw eLast;
+      oldMaxId = last.length ? last[0].id : 0;
+    }
 
-    const workbook = xlsx.read(req.file.buffer, { type: 'buffer' });
-    if (!workbook.SheetNames.includes('Sheet3')) return res.status(400).json({ error: 'Sheet3를 찾을 수 없습니다.' });
-    const data = xlsx.utils.sheet_to_json(workbook.Sheets['Sheet3'], { header: 'A' });
-    const filtered = data.filter((row) => { const b = row['B']; return b && b.toString().startsWith('BR'); });
-
-    // 1) 출고코드 헤더 upsert → id 확보
+    // 2) 출고코드 헤더 upsert → id 확보
     const { data: sh, error: e1 } = await sb
       .from('rk_cn_shipments')
       .upsert({ shipment_code: shipmentCode }, { onConflict: 'shipment_code' })
@@ -149,31 +184,26 @@ router.post('/api/inbound/upload', upload.single('file'), async (req, res) => {
     if (e1) throw e1;
     const shipmentId = sh.id;
 
-    // 2) 기존 아이템 교체
-    const { error: e2 } = await sb.from('rk_cn_shipment_items').delete().eq('shipment_id', shipmentId);
-    if (e2) throw e2;
-
-    const rows = filtered.map((row) => ({
-      shipment_id: shipmentId,
-      pallet: row['A'] != null ? String(row['A']) : null,
-      box_name: row['B'] != null ? String(row['B']) : null,
-      order_number: row['C'] != null ? String(row['C']) : null,
-      product_name: row['H'] != null ? String(row['H']) : null,
-      quantity: row['J'] != null ? String(row['J']) : '0',
-      barcode: row['K'] != null ? String(row['K']) : null,
-      note: null,
-    }));
-
-    const BATCH = 1000;
-    for (let i = 0; i < rows.length; i += BATCH) {
-      const { error } = await sb.from('rk_cn_shipment_items').insert(rows.slice(i, i + BATCH));
-      if (error) throw error;
+    // 3) 새 행 넣기 → 옛 행(id <= oldMaxId) 지우기
+    try {
+      const BATCH = 1000;
+      for (let i = 0; i < rows.length; i += BATCH) {
+        const { error } = await sb.from('rk_cn_shipment_items').insert(rows.slice(i, i + BATCH).map((r) => ({ ...r, shipment_id: shipmentId, note: null })));
+        if (error) throw error;
+      }
+      if (oldMaxId) {
+        const { error } = await sb.from('rk_cn_shipment_items').delete().eq('shipment_id', shipmentId).lte('id', oldMaxId);
+        if (error) throw error;
+      }
+    } catch (e) {
+      await undoUpload(shipmentId, !!found, oldMaxId).catch((u) => console.error('[rk] inbound/upload 되돌리기 실패:', shipmentCode, u.message));
+      throw e;
     }
 
     res.json({ message: `업로드 완료 (${rows.length}건)`, count: rows.length, shipmentId });
   } catch (e) {
     console.error('[rk] inbound/upload:', e);
-    res.status(500).json({ error: '파일 처리 중 오류가 발생했습니다: ' + e.message });
+    res.status(500).json({ error: '저장하지 못했습니다: ' + e.message });
   }
 });
 
