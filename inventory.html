@@ -1419,7 +1419,7 @@
                     try { copied = document.execCommand('copy'); } catch (_) {}
                     ta.remove();
                 }
-                if (copied) alert('콘솔 스크립트를 복사했습니다. (기준 SKU: ' + maxSku + ')\n추출할 페이지의 개발자도구(F12) → 콘솔에 붙여넣어 실행하세요.\n마지막 페이지에서 실행하면 이전 페이지로 이동하며 기준 SKU까지 추출 후 엑셀이 다운로드됩니다.');
+                if (copied) alert('콘솔 스크립트를 복사했습니다. (기준 SKU: ' + maxSku + ')\n쿠팡 서플라이어 허브 상품 목록(supplier.coupang.com/plan/ticket/supplySkuList)에서 개발자도구(F12) → 콘솔에 붙여넣어 실행하세요.\n어느 페이지에 있든 전체 목록을 받아, 기준 SKU보다 큰 상품만 엑셀로 내려받습니다. (몇 분 걸립니다)');
                 else prompt('아래 스크립트를 복사해 콘솔에 붙여넣으세요 (기준 SKU: ' + maxSku + '):', script);
             } catch (e) {
                 console.error(e);
@@ -1427,73 +1427,67 @@
             }
         }
 
+        // 화면 표를 넘기며 긁지 않고 Supplier Hub 목록 API(listTicketSku)를 직접 부른다 — 화면 구조가 바뀌어도 영향이 없다 (2026-12-18).
+        // 서버 정렬이 요청마다 달라 한 번에 다 안 잡힐 수 있어 전체 건수가 찰 때까지 다시 돈다. 엑셀 열은 [콘솔 업로드]가 읽는 그대로.
         function buildConsoleScript(maxSku) {
-            return `/* 쿠팡 콘솔 상품 추출 → 엑셀 다운로드 (기준 SKU: ${maxSku}) */
+            return `/* 쿠팡 Supplier Hub 상품 추출 → 엑셀 다운로드 (기준 SKU: ${maxSku})
+ * 화면 표를 넘기며 긁지 않고, 목록 API(listTicketSku)를 직접 호출합니다.
+ * https://supplier.coupang.com/plan/ticket/supplySkuList 에서 콘솔에 붙여넣어 실행하세요.
+ */
 (async () => {
-  const MAX_SKU = ${maxSku};
+  const MAX_SKU = ${maxSku};   // 이 번호보다 큰 SKU만 추출 (0이면 전체)
+  const SIZE = 500;           // 한 번에 가져올 건수 (2000은 서버가 거부, 1000까지 확인)
+  const CONC = 3;             // 동시 요청 수
+  const MAX_PASS = 4;         // 서버 정렬이 요청마다 달라 누락될 수 있어, 전체 건수가 채워질 때까지 반복
+
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const skuNum = s => { const n = parseInt(String(s).replace(/[^0-9]/g, ''), 10); return Number.isFinite(n) ? n : null; };
-  function scrapePage() {
-    const out = [];
-    document.querySelectorAll('table tbody tr').forEach(row => {
-      const cells = row.querySelectorAll('td');
-      if (cells.length < 6) return;
-      const bcCell = cells[4];
-      const bcDiv = bcCell && bcCell.querySelector('div');
-      const barcode = bcDiv ? bcDiv.textContent.trim().split('\\n')[0] : (bcCell ? bcCell.textContent.trim() : '');
-      out.push({
-        imageUrl: (cells[0] && cells[0].querySelector('img')) ? cells[0].querySelector('img').src : '',
-        productNo: cells[2] ? cells[2].textContent.trim() : '',
-        productName: cells[3] ? cells[3].textContent.trim() : '',
-        barcode: barcode,
-        orderStatus: cells[5] ? cells[5].textContent.trim() : '',
-        bm: cells[6] ? cells[6].textContent.trim() : '',
-        orderPerson: cells[7] ? cells[7].textContent.trim() : ''
-      });
-    });
-    return out;
-  }
-  function firstRowKey() { const r = document.querySelector('table tbody tr'); return r ? r.innerText.slice(0, 80) : ''; }
-  function findPrevBtn() {
-    const cand = [...document.querySelectorAll('button, a, li')];
-    return cand.find(el => {
-      const t = (el.textContent || '').trim();
-      const al = (el.getAttribute('aria-label') || '').toLowerCase();
-      return /prev|previous|이전/.test(al) || t === '이전' || t === '‹' || t === '◀' || t === '<' || /^prev$/i.test(t);
-    });
-  }
-  async function waitChange(prev, timeout) {
-    timeout = timeout || 12000;
-    const t0 = Date.now();
-    while (Date.now() - t0 < timeout) { await sleep(250); if (firstRowKey() !== prev) return true; }
-    return false;
-  }
-  const acc = new Map();
-  let pages = 0;
-  while (true) {
-    const rows = scrapePage();
-    pages++;
-    let boundary = false;
-    for (const r of rows) {
-      const sk = skuNum(r.productNo);
-      if (MAX_SKU > 0 && sk != null && sk <= MAX_SKU) { boundary = true; continue; }
-      if (r.productNo) acc.set(r.productNo, r);
+  async function getPage(page) {
+    for (let a = 0; a < 3; a++) {
+      try {
+        const r = await fetch('/plan/v1/ticket/sku/listTicketSku?locale=ko', {
+          method: 'POST', credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', locale: 'ko' },
+          body: JSON.stringify({ skuId: '', skuName: '', barcode: '', orderingStatus: '', unit1: '', unit2: '', issueStatus: '', issueType: '', size: SIZE, page })
+        });
+        const j = await r.json();
+        if (j && j.successful && j.body) return j.body;
+      } catch (e) { /* 재시도 */ }
+      await sleep(1500);
     }
-    console.log('[추출] page ' + pages + ': ' + rows.length + '행, 신규 누적 ' + acc.size + (boundary ? ' (기준 SKU 도달)' : ''));
-    if (boundary) break;
-    const prev = findPrevBtn();
-    if (!prev) { console.log('이전 페이지 버튼을 찾지 못했습니다. 수동으로 이전 페이지 이동 후 다시 실행하거나, 마지막이면 무시하세요.'); break; }
-    const key = firstRowKey();
-    prev.click();
-    const ok = await waitChange(key);
-    if (!ok) { console.log('페이지 전환을 감지하지 못해 종료합니다.'); break; }
-    await sleep(500);
+    throw new Error(page + '페이지 요청 실패 (로그인 만료 여부 확인)');
   }
-  const data = [...acc.values()];
+
+  const all = new Map();
+  const add = body => body.content.forEach(x => all.set(x.skuId, x));
+  const first = await getPage(1);
+  const total = first.total;
+  add(first);
+  const pages = Math.ceil(total / SIZE);
+  console.log('[추출] 전체 ' + total + '건, ' + pages + '페이지 (약 ' + Math.ceil(pages * 3.5 / 60) + '분 소요)');
+
+  for (let pass = 1; pass <= MAX_PASS; pass++) {
+    let next = pass === 1 ? 2 : 1, done = 0;
+    const worker = async () => {
+      while (next <= pages) {
+        const p = next++;
+        add(await getPage(p));
+        if (++done % 10 === 0) console.log('[추출] ' + pass + '회차 ' + done + '/' + pages + ' 페이지, 누적 ' + all.size + '건');
+      }
+    };
+    await Promise.all(Array.from({ length: CONC }, worker));
+    console.log('[추출] ' + pass + '회차 완료: ' + all.size + ' / ' + total + '건 확보');
+    if (all.size >= total) break;
+  }
+  if (all.size < total) console.warn('전체 ' + total + '건 중 ' + all.size + '건만 확보했습니다. 누락이 있을 수 있으니 한 번 더 실행해 보세요.');
+
+  const data = [...all.values()].filter(x => !(MAX_SKU > 0) || x.skuId > MAX_SKU).sort((a, b) => a.skuId - b.skuId);
   console.log('총 신규 ' + data.length + '건 추출. 엑셀 생성 중…');
+
+  const person = (id, name) => [id, name].filter(Boolean).join(' / ');
   const header = ['SKU ID', '상품명', '바코드', '발주가능상태', '담당BM', '발주담당자', '이미지URL'];
-  const aoa = [header].concat(data.map(d => [d.productNo, d.productName, d.barcode, d.orderStatus, d.bm, d.orderPerson, d.imageUrl]));
-  function dl(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u); }
+  const aoa = [header].concat(data.map(d => [String(d.skuId), d.skuName || '', d.barCode || '', d.orderStatus || '', person(d.mdId, d.mdName), person(d.scmId, d.scmName), d.imagePath || '']));
+
+  function dl(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
   function toCSV() { const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; return '\\ufeff' + aoa.map(r => r.map(esc).join(',')).join('\\r\\n'); }
   try {
     if (!window.XLSX) { await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = res; s.onerror = rej; document.head.appendChild(s); }); }
